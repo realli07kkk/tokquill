@@ -15,3 +15,7 @@ macOS arm64，Go 1.27.4，Node 26，Xcode clang 21。`go test ./...` 覆盖计�
 ## M1 进程
 
 独立示例在 examples/toy 运行 go test ./... 比对完整交互。本机真实子进程测过超量 stdout 和 stderr、握手超时、缺失结束帧、尾随帧、异常退出、错误指纹和篡改副本。Windows Job Object 仅交叉编译。
+
+## 查询
+
+按日、Agent、项目、模型和未分组结果在归档前后对账。未知维度筛选用 ~。同毫秒三键游标分页及跨筛选拒绝通过。

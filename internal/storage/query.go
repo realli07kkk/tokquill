@@ -1,0 +1,266 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"github.com/realli07kkk/tokquill/internal/core"
+	"math"
+	"strings"
+	"time"
+)
+
+var names = []string{"input", "cache_read", "cache_write", "output", "input_total", "total"}
+
+type Filter struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Agent   string `json:"agent"`
+	Project string `json:"project"`
+	Model   string `json:"model"`
+	Group   string `json:"group_by"`
+	Cursor  string `json:"cursor"`
+	Limit   int    `json:"limit"`
+}
+
+func Date(day int64) string { return time.UnixMilli(day * core.Day).UTC().Format(time.DateOnly) }
+func (f Filter) bounds() (int64, int64, error) {
+	l, e := time.Parse(time.DateOnly, f.From)
+	h, e2 := time.Parse(time.DateOnly, f.To)
+	if e != nil || e2 != nil || !h.After(l) || f.Agent != "" && !core.AgentID(f.Agent) || f.Project != "" && f.Project != "~" && !core.Digest(f.Project) || f.Model != "" && f.Model != "~" && !core.Model(f.Model) {
+		return 0, 0, core.Invalid
+	}
+	return l.UnixMilli() / core.Day, h.UnixMilli() / core.Day, nil
+}
+func (f Filter) where() (string, []any) {
+	var clause string
+	var args []any
+	for i, v := range []string{f.Agent, f.Project, f.Model} {
+		if v != "" {
+			col := []string{"agent_id", "project_key", "model"}[i]
+			if v == "~" {
+				clause += " AND coalesce(" + col + ",'')=''"
+			} else {
+				clause += " AND " + col + "=?"
+				args = append(args, v)
+			}
+		}
+	}
+	return clause, args
+}
+
+type Bucket struct {
+	Key     *string                `json:"key"`
+	N       int64                  `json:"event_count"`
+	Metrics map[string]core.Metric `json:"metrics"`
+}
+type Overview struct {
+	Bucket
+	Groups   []Bucket `json:"groups"`
+	Coverage string   `json:"coverage"`
+	At       int64    `json:"snapshot_ms"`
+}
+type counts [13]int64
+
+func (c counts) bucket(key string) Bucket {
+	b := Bucket{N: c[0], Metrics: map[string]core.Metric{}}
+	if key != "" {
+		b.Key = &key
+	}
+	for i, n := range names {
+		b.Metrics[n] = core.Measure(c[1+i*2], c[2+i*2], c[0])
+	}
+	return b
+}
+
+// 每一侧先按同一维度聚合，避免日桶与明细互相放大。
+func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
+	var total counts
+	out := Overview{Bucket: total.bucket(""), Groups: []Bucket{}, At: time.Now().UnixMilli()}
+	lo, hi, e := f.bounds()
+	if e != nil {
+		return out, e
+	}
+	key, ok := map[string]string{"": "''", "day": "date(day*86400,'unixepoch')", "agent": "agent_id", "project": "coalesce(project_key,'')", "model": "coalesce(model,'')"}[f.Group]
+	if !ok {
+		return out, core.Invalid
+	}
+	if d == nil {
+		return out, nil
+	}
+	table := "daily_usage"
+	if f.Project != "" || f.Model != "" || f.Group == "project" || f.Group == "model" {
+		table += "_groups"
+	}
+	history, detail, outer := "sum(event_count) n", "count(*)", "sum(n)"
+	for _, n := range names {
+		history += fmt.Sprintf(",sum(%[1]s_sum) %[1]s_s,sum(%[1]s_known) %[1]s_k", n)
+		detail += fmt.Sprintf(",coalesce(sum(%s),0),count(%s)", n, n)
+		outer += fmt.Sprintf(",sum(%s_s),sum(%s_k)", n, n)
+	}
+	clause, params := f.where()
+	where := " WHERE day>=? AND day<?" + clause + " GROUP BY 1 "
+	args := append([]any{lo, hi}, params...)
+	q := "WITH buckets AS (SELECT " + key + " AS k," + history + " FROM " + table + where + " UNION ALL SELECT " + key + "," + detail + " FROM usage_events" + where + ") SELECT k," + outer + " FROM buckets GROUP BY k ORDER BY k"
+	rows, e := d.read.QueryContext(ctx, q, append(args, args...)...)
+	if e != nil {
+		return out, classify(e)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var c counts
+		dest := []any{&k}
+		for i := range c {
+			dest = append(dest, &c[i])
+		}
+		if e = rows.Scan(dest...); e != nil {
+			return out, classify(e)
+		}
+		for i, v := range c {
+			if v > math.MaxInt64-total[i] {
+				return out, core.Overflow
+			}
+			total[i] += v
+		}
+		if f.Group != "" {
+			out.Groups = append(out.Groups, c.bucket(k))
+		}
+	}
+	out.Bucket = total.bucket("")
+	return out, classify(rows.Err())
+}
+
+type Row struct {
+	Agent      string  `json:"agent_id"`
+	At         int64   `json:"at_ms"`
+	Project    *string `json:"project_key"`
+	Model      *string `json:"model"`
+	Input      *int64  `json:"input"`
+	Read       *int64  `json:"cache_read"`
+	Write      *int64  `json:"cache_write"`
+	Output     *int64  `json:"output"`
+	InputTotal *int64  `json:"input_total"`
+	Total      *int64  `json:"total"`
+	Latency    *int64  `json:"latency_ms"`
+}
+type Page struct {
+	Rows      []Row  `json:"rows"`
+	Next      string `json:"next_cursor"`
+	Since     string `json:"retained_from"`
+	Truncated bool   `json:"truncated"`
+}
+type position struct {
+	Version            int
+	Filter, Agent, Key string
+	At                 int64
+}
+
+func (d *DB) Recent(ctx context.Context, f Filter, now int64) (Page, error) {
+	cut := now/core.Day - 29
+	out := Page{Rows: []Row{}, Since: Date(cut)}
+	lo, hi, e := f.bounds()
+	if e != nil || f.Limit < 1 || f.Limit > 500 {
+		return out, core.Invalid
+	}
+	out.Truncated = lo < cut
+	lo = max(lo, cut)
+	clause, args := f.where()
+	fingerprint := core.Key(f.From, f.To, f.Agent, f.Project, f.Model)
+	if f.Cursor != "" {
+		var pos position
+		b, e := base64.RawURLEncoding.DecodeString(f.Cursor)
+		if e != nil || len(b) > 512 || json.Unmarshal(b, &pos) != nil || pos.Version != 1 || pos.Filter != fingerprint || !core.Digest(pos.Key) || !core.AgentID(pos.Agent) || pos.At < 0 {
+			return out, core.Code("INVALID_CURSOR")
+		}
+		clause += " AND (at_ms<? OR (at_ms=? AND (agent_id,event_key)>(?,?)))"
+		args = append(args, pos.At, pos.At, pos.Agent, pos.Key)
+	}
+	if d == nil {
+		return out, nil
+	}
+	q := `SELECT agent_id,event_key,at_ms,project_key,model,input,cache_read,cache_write,output,input_total,total,latency_ms FROM usage_events WHERE at_ms>=? AND at_ms<?` + clause + " ORDER BY at_ms DESC,agent_id,event_key LIMIT ?"
+	args = append(append([]any{lo * core.Day, hi * core.Day}, args...), f.Limit+1)
+	rows, e := d.read.QueryContext(ctx, q, args...)
+	if e != nil {
+		return out, classify(e)
+	}
+	defer rows.Close()
+	var last position
+	for rows.Next() {
+		if len(out.Rows) == f.Limit {
+			b, _ := json.Marshal(last)
+			out.Next = base64.RawURLEncoding.EncodeToString(b)
+			break
+		}
+		var r Row
+		var key string
+		if e = rows.Scan(&r.Agent, &key, &r.At, &r.Project, &r.Model, &r.Input, &r.Read, &r.Write, &r.Output, &r.InputTotal, &r.Total, &r.Latency); e != nil {
+			return out, classify(e)
+		}
+		out.Rows = append(out.Rows, r)
+		last = position{1, fingerprint, r.Agent, key, r.At}
+	}
+	return out, classify(rows.Err())
+}
+
+type Scan struct {
+	ID         string `json:"agent_id"`
+	Root       string `json:"root_id"`
+	Result     string `json:"result"`
+	Issue      string `json:"issue"`
+	Success    *int64 `json:"last_success_ms"`
+	Started    int64  `json:"started_ms"`
+	Finished   *int64 `json:"finished_ms"`
+	Inserted   int64  `json:"inserted"`
+	Duplicates int64  `json:"duplicates"`
+	Skipped    int64  `json:"skipped"`
+}
+type State struct {
+	Scans      []Scan   `json:"scans"`
+	Tombstones int64    `json:"tombstones"`
+	Cleanup    *Cleanup `json:"cleanup"`
+}
+
+func (d *DB) State(ctx context.Context) (State, error) {
+	st := State{Scans: []Scan{}}
+	if d == nil {
+		return st, nil
+	}
+	t, e := d.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if e != nil {
+		return st, classify(e)
+	}
+	defer t.Rollback()
+	rows, e := t.QueryContext(ctx, `SELECT agent_id,root_id,result,coalesce(issue_code,''),last_success_ms,started_ms,finished_ms,inserted_count,duplicate_count,skipped_count FROM scan_status ORDER BY agent_id,root_id`)
+	if e != nil {
+		return st, classify(e)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Scan
+		if e = rows.Scan(&r.ID, &r.Root, &r.Result, &r.Issue, &r.Success, &r.Started, &r.Finished, &r.Inserted, &r.Duplicates, &r.Skipped); e != nil {
+			return st, classify(e)
+		}
+		if !core.AgentID(r.ID) || strings.ContainsAny(r.Issue, "\r\n") {
+			return st, core.Storage
+		}
+		st.Scans = append(st.Scans, r)
+	}
+	if e = rows.Err(); e != nil {
+		return st, classify(e)
+	}
+	if e = t.QueryRowContext(ctx, "SELECT count(*) FROM purged_usage_events").Scan(&st.Tombstones); e != nil {
+		return st, classify(e)
+	}
+	var c Cleanup
+	e = t.QueryRowContext(ctx, "SELECT at_ms,archived,expired FROM cleanup").Scan(&c.At, &c.Archived, &c.Expired)
+	if e == nil {
+		st.Cleanup = &c
+	} else if e != sql.ErrNoRows {
+		return st, classify(e)
+	}
+	return st, classify(t.Commit())
+}
