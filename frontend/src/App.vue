@@ -43,7 +43,8 @@ const ranges = [
   { value: 30, label: '近 30 天' },
   { value: 0, label: '自定义' },
 ]
-const mod = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'
+const mac = /Mac/.test(navigator.platform)
+const mod = mac ? '⌘' : 'Ctrl+'
 const content = ref<HTMLElement>()
 const page = ref(0),
   mode = ref(localStorage.getItem('theme') ?? 'auto')
@@ -89,6 +90,11 @@ const label = (k: string | null, by: string) =>
 const loadedGroup = ref(group.value)
 const trendStart = computed(() => (span.value === 1 ? day(-6, end.value) : start.value))
 const enabled = computed(() => active.value.some((a) => a.authorized))
+const scanStatus = computed(() => {
+  if (!status.value) return ''
+  const state = last.value ? '上次成功扫描 ' + time(String(last.value)) + ' UTC' : '等待扫描'
+  return active.value.length ? active.value.length + ' 个来源已启用 · ' + state : '尚未启用来源'
+})
 const empty = computed(() => summary.value?.event_count === '0')
 const firstRun = computed(
   () =>
@@ -308,45 +314,59 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="shell" :class="{ dark }">
+  <div class="shell" :class="{ dark, mac }">
     <aside>
-      <div class="brand" title="TokQuill"><Feather aria-hidden="true" />TokQuill</div>
+      <div v-if="mac" class="window-grip" aria-hidden="true"></div>
       <nav aria-label="主导航">
         <button
           v-for="(p, i) in pages"
           :key="p"
           :data-page="i"
           :title="p + '  ' + mod + (i === 3 ? ',' : i + 1)"
+          :aria-description="i === 1 ? scanStatus : undefined"
           :aria-current="page === i ? 'page' : undefined"
           @click="page = i"
         >
           <component :is="icons[i]" />{{ p }}
+          <span v-if="i === 1 && active.length" class="count" aria-hidden="true">{{ active.length }}</span>
         </button>
       </nav>
-      <button
-        class="icon theme"
-        :aria-label="dark ? '切换浅色' : '切换深色'"
-        :title="dark ? '切换浅色' : '切换深色'"
-        @click="mode = dark ? 'light' : 'dark'"
-      >
-        <Sun v-if="dark" /><Moon v-else />
-      </button>
-      <div class="local" :title="status && 'TokQuill v' + status.version">
-        <ShieldCheck />仅限本机
+      <div class="activity" role="status" aria-atomic="true">
+        <span v-if="showScan || notice">
+          <template v-if="showScan">
+            <RefreshCw class="spin" />扫描中，已新增 {{ number(committed) }} 条
+          </template>
+          <template v-else>{{ notice }}</template>
+        </span>
+      </div>
+      <div class="sidebar-footer">
+        <div class="local" :title="status && 'TokQuill v' + status.version + '\n' + scanStatus">
+          <ShieldCheck />仅限本机
+        </div>
+        <button
+          class="icon theme"
+          :aria-label="dark ? '切换浅色' : '切换深色'"
+          :title="dark ? '切换浅色' : '切换深色'"
+          @click="mode = dark ? 'light' : 'dark'"
+        >
+          <Sun v-if="dark" /><Moon v-else />
+        </button>
       </div>
     </aside>
     <main>
       <header>
-        <h1>{{ pages[page] }}</h1>
+        <div class="page-title">
+          <h1>{{ pages[page] }}</h1>
+          <div v-if="hasFilters && !firstRun && span" class="dates">
+            {{ start }}{{ end !== start ? ' – ' + end : '' }} UTC
+          </div>
+        </div>
         <template v-if="hasFilters && !firstRun">
           <Segments label="统计日期" :items="ranges" :model-value="span" @update:model-value="range" />
-          <div class="dates" :class="{ custom: !span }">
-            <template v-if="!span">
-              <input type="date" aria-label="开始日" v-model="start" :aria-invalid="invalidRange" />
-              至
-              <input type="date" aria-label="结束日" v-model="end" :aria-invalid="invalidRange" />
-            </template>
-            <template v-else>{{ start }}{{ end !== start ? ' – ' + end : '' }}</template>
+          <div v-if="!span" class="dates custom">
+            <input type="date" aria-label="开始日" v-model="start" :aria-invalid="invalidRange" />
+            至
+            <input type="date" aria-label="结束日" v-model="end" :aria-invalid="invalidRange" />
             UTC
           </div>
           <label class="agentselect">
@@ -365,7 +385,7 @@ onUnmounted(() => {
         <button
           v-else-if="enabled"
           class="action"
-          :title="'重新扫描  ' + mod + 'R'"
+          :title="'重新扫描  ' + mod + 'R\n' + scanStatus"
           @click="scan()"
         >
           <RefreshCw />重新扫描
@@ -468,17 +488,6 @@ onUnmounted(() => {
           @flash="flash"
         />
       </section>
-      <div class="statusbar">
-        <span role="status">
-          <template v-if="showScan">
-            <RefreshCw class="spin" />扫描中，已新增 {{ number(committed) }} 条
-          </template>
-          <template v-else-if="notice">{{ notice }}</template>
-          <template v-else-if="last">上次成功扫描　{{ time(String(last)) }} UTC</template>
-          <template v-else-if="status">{{ enabled ? '等待扫描' : '尚未启用来源' }}</template>
-        </span>
-        <span v-if="active.length">{{ active.length }} 个来源已启用</span>
-      </div>
     </main>
   </div>
 </template>

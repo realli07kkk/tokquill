@@ -1,17 +1,19 @@
 <script setup lang="ts" generic="T extends string | number">
-import { useId } from 'vue'
+import { computed, useId } from 'vue'
 
-defineProps<{
+const props = defineProps<{
   label: string
   items: { value: T; label: string }[]
   modelValue: T
 }>()
 defineEmits<{ 'update:modelValue': [value: T] }>()
 const name = useId()
+const index = computed(() => props.items.findIndex((item) => item.value === props.modelValue))
 </script>
 
 <template>
-  <div class="segments" role="radiogroup" :aria-label="label">
+  <div class="segments" role="radiogroup" :aria-label="label" :style="{ '--count': items.length }">
+    <i v-if="index >= 0" aria-hidden="true" :style="{ transform: 'translateX(' + index * 100 + '%)' }"></i>
     <label v-for="item in items" :key="item.value">
       <input
         type="radio"
@@ -27,11 +29,24 @@ const name = useId()
 
 <style scoped>
 .segments {
-  display: inline-flex;
+  --wails-draggable: no-drag;
+  display: inline-grid;
+  position: relative;
+  grid-template-columns: repeat(var(--count), 1fr);
   flex: none;
-  background: var(--hover);
+  background: var(--well);
+  border-radius: calc(var(--radius) + 2px);
+  padding: 3px;
+}
+i {
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / var(--count));
+  background: var(--raised);
   border-radius: var(--radius);
-  padding: 2px;
+  box-shadow: var(--switch-shadow);
+  transition: transform 220ms var(--ease-apple);
+  pointer-events: none;
 }
 label {
   position: relative;
@@ -47,12 +62,13 @@ input {
 }
 span {
   display: block;
-  padding-inline: var(--segment-padding, 13px);
+  text-align: center;
+  padding-inline: 11px;
   font-size: var(--caption);
   white-space: nowrap;
-  border-radius: 4px;
+  border-radius: var(--radius);
   color: var(--muted);
-  border: 1px solid transparent;
+  transition: color 150ms ease, background-color 150ms ease;
   line-height: calc(var(--control) - 6px);
 }
 input:hover + span {
@@ -60,8 +76,6 @@ input:hover + span {
 }
 input:checked + span {
   color: var(--text);
-  background: var(--canvas);
-  border-color: var(--line);
   font-weight: 600;
 }
 input:active + span {
@@ -72,13 +86,13 @@ input:focus-visible + span {
   outline-offset: 1px;
 }
 @media (max-width: 1050px) {
-  .segments {
-    --segment-padding: 9px;
+  span {
+    padding-inline: 7px;
   }
 }
 @media (forced-colors: active) {
   input:checked + span {
-    border-color: Highlight;
+    outline: 1px solid Highlight;
     text-decoration: underline;
   }
 }

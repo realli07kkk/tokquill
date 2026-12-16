@@ -37,7 +37,15 @@ func runWindow(s *service.Service) error {
 		Assets:   application.AssetOptions{Handler: application.BundledAssetFileServer(frontend.Files), DisableLogging: true},
 		Mac:      application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}, OnShutdown: stop,
 	})
-	app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "TokQuill", URL: "/", Width: 1240, Height: 815, MinWidth: 940, MinHeight: 650, ZoomControlEnabled: true, DevToolsEnabled: false, BackgroundColour: application.NewRGB(248, 249, 252)})
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title: "TokQuill", URL: "/", Width: 1240, Height: 815, MinWidth: 940, MinHeight: 650,
+		ZoomControlEnabled: true, BackgroundColour: application.NewRGB(245, 245, 247),
+		// 由页面标识可拖动的空白区，避免原生拖动层截走筛选控件的点击。
+		Mac: application.MacWindow{
+			TitleBar: application.MacTitleBarHiddenInset,
+			Backdrop: application.MacBackdropTranslucent,
+		},
+	})
 	if app.Run() != nil {
 		return core.Code("DESKTOP_UNAVAILABLE")
 	}

@@ -9,8 +9,11 @@ fail() {
 
 out=bin
 identity=-
+tags=production
 if [ "$#" -gt 0 ]; then
   [ "$1" = --local ] && [ "$#" -le 2 ] || fail '用法：package-macos.sh [--local [已签名的参考应用]]'
+  # Wails 3.1 的透明 WebView 使用私有属性，仅本机开发包启用。
+  tags=production,private_mac_apis
   [ -n "${OUT_DIR:-}" ] && [ -d "$OUT_DIR" ] || fail '本地签名需要指定已创建的空目录 OUT_DIR'
   out=$(cd "$OUT_DIR" && pwd -P)
   contents=$(ls -A "$out")
@@ -54,7 +57,7 @@ for arch in arm64 amd64; do
     arm64) cpu=arm64 ;;
     amd64) cpu=x86_64 ;;
   esac
-  GOARCH="$arch" CC="clang -arch $cpu" go build -trimpath -tags production \
+  GOARCH="$arch" CC="clang -arch $cpu" go build -trimpath -tags "$tags" \
     -ldflags="-s -w -extldflags=-mmacosx-version-min=13.0" -o "$out/tokquill-darwin-$arch" ./cmd/tokquill
 done
 binary="$app/Contents/MacOS/tokquill"

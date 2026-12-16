@@ -1,75 +1,100 @@
-/* 界面色板。蓝色用于操作、选中和用量图，异常另用带文字提示的语义色。 */
+/* 画布、内容卡片和浮层分级。大面积表面使用环境阴影或内侧顶光。 */
 :root {
+  color-scheme: light dark;
   --primary: #0066cc;
-  --primary-focus: #0071e3;
-  --primary-on-dark: #2997ff;
-  --white: #ffffff;
-  --parchment: #f5f5f7;
-  --pearl: #fafafc;
-  --ink: #1d1d1f;
-  --tile-1: #272729;
-  --tile-2: #2a2a2c;
-  --tile-3: #252527;
-  --divider-soft: #f0f0f0;
-  --hairline: #e0e0e0;
-  --chip: #d2d2d7;
-  --scrim: rgb(0 0 0 / 28%);
-  --error: #b42320;
-  --caution: #875000;
-  --error-dark: #ff9991;
-  --caution-dark: #ffc473;
-
-  --radius: 6px;
-  --control: 30px;
+  --white: #fff;
+  --radius: 8px;
+  --card-radius: 16px;
+  --pill: 999px;
+  --control: 32px;
   --caption: 0.75rem;
   --body: 0.8125rem;
   --label: 0.875rem;
   --heading: 1.0625rem;
+  --title: 1.3125rem;
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .shell {
   color-scheme: light;
-  --canvas: var(--white);
-  --sidebar: var(--parchment);
-  --surface: var(--pearl);
-  --raised: var(--white);
-  --text: var(--ink);
-  --muted: rgb(29 29 31 / 69%);
-  --rule: var(--divider-soft);
-  --line: var(--hairline);
-  --border: var(--chip);
-  --hover: rgb(29 29 31 / 5%);
-  --pressed: rgb(29 29 31 / 11%);
+  --canvas: #f5f5f7;
+  --sidebar: #ebecef;
+  --sidebar-glass: rgb(236 238 242 / 62%);
+  --surface: #fff;
+  --raised: #fff;
+  --glass: rgb(255 255 255 / 86%);
+  --text: #1d1d1f;
+  --muted: rgb(29 29 31 / 64%);
+  --tertiary: rgb(29 29 31 / 48%);
+  --quiet: rgb(29 29 31 / 22%);
+  --rule: rgb(0 0 0 / 5%);
+  --line: rgb(0 0 0 / 8%);
+  --border: rgb(0 0 0 / 12%);
+  --edge: rgb(0 0 0 / 4.5%);
+  --shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px rgb(0 0 0 / 3%);
+  --switch-shadow: 0 1px 3px rgb(0 0 0 / 12%), 0 0 0 0.5px rgb(0 0 0 / 4%);
+  --float-shadow: 0 2px 6px rgb(0 0 0 / 6%), 0 12px 36px rgb(0 0 0 / 13%);
+  --scrim: rgb(29 29 31 / 20%);
+  --well: rgb(29 29 31 / 6.5%);
+  --hover: rgb(29 29 31 / 4.5%);
+  --pressed: rgb(29 29 31 / 10%);
   --accent: var(--primary);
-  --selection: rgb(0 102 204 / 8%);
-  --input-bar: rgb(0 102 204 / 32%);
-  --highlight: rgb(0 102 204 / 22%);
-  --focus: var(--primary-focus);
-  --amber: var(--caution);
-  --warn: rgb(135 80 0 / 7%);
-  --danger: var(--error);
+  --selection: rgb(0 102 204 / 10%);
+  --input-bar: #64b5ff;
+  --highlight: rgb(0 102 204 / 20%);
+  --focus: #0071e3;
+  --amber: #875000;
+  --warn: rgb(191 114 0 / 8%);
+  --danger: #b42320;
   --failure: rgb(180 35 32 / 7%);
 }
 .shell.dark {
   color-scheme: dark;
-  --canvas: var(--ink);
-  --sidebar: var(--tile-3);
-  --surface: var(--tile-1);
-  --raised: var(--tile-2);
-  --text: var(--white);
-  --muted: rgb(204 204 204 / 85%);
-  --rule: rgb(255 255 255 / 8%);
-  --line: rgb(255 255 255 / 12%);
-  --border: rgb(255 255 255 / 21%);
-  --hover: rgb(255 255 255 / 7%);
-  --pressed: rgb(255 255 255 / 13%);
-  --accent: var(--primary-on-dark);
-  --selection: rgb(41 151 255 / 8%);
-  --input-bar: rgb(41 151 255 / 42%);
+  --canvas: #0d0d0f;
+  --sidebar: #171719;
+  --sidebar-glass: rgb(13 13 16 / 93%);
+  --surface: #1c1c1e;
+  --raised: #2c2c2e;
+  --glass: rgb(44 44 46 / 88%);
+  --text: rgb(245 245 247 / 96%);
+  --muted: rgb(245 245 247 / 66%);
+  --tertiary: rgb(245 245 247 / 48%);
+  --quiet: rgb(245 245 247 / 22%);
+  --rule: rgb(255 255 255 / 6%);
+  --line: rgb(255 255 255 / 9%);
+  --border: rgb(255 255 255 / 12%);
+  --edge: rgb(255 255 255 / 7%);
+  --shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+  --switch-shadow: inset 0 1px 0 rgb(255 255 255 / 10%), inset 0 0 0 16px rgb(255 255 255 / 8%),
+    0 1px 4px rgb(0 0 0 / 28%);
+  --float-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 14px 40px rgb(0 0 0 / 45%);
+  --scrim: rgb(0 0 0 / 38%);
+  --well: rgb(255 255 255 / 8%);
+  --hover: rgb(255 255 255 / 6%);
+  --pressed: rgb(255 255 255 / 12%);
+  --accent: #53aaff;
+  --selection: rgb(41 151 255 / 16%);
+  --input-bar: #1e4e8c;
   --highlight: rgb(41 151 255 / 32%);
-  --focus: var(--primary-on-dark);
-  --amber: var(--caution-dark);
+  --focus: #2997ff;
+  --amber: #ffc473;
   --warn: rgb(255 196 115 / 9%);
-  --danger: var(--error-dark);
+  --danger: #ff9991;
   --failure: rgb(255 153 145 / 9%);
+}
+
+/* 系统材质随 macOS 外观变化。手动选用相反主题时提高侧栏遮盖率。 */
+@media (prefers-color-scheme: dark) {
+  .shell {
+    --sidebar-glass: rgb(245 246 249 / 92%);
+  }
+  .shell.dark {
+    --sidebar-glass: rgb(17 17 21 / 66%);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .shell, .shell.dark {
+    --sidebar-glass: var(--sidebar);
+    --glass: var(--raised);
+  }
 }

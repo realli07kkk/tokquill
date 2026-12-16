@@ -27,6 +27,8 @@ bin/TokQuill.app/Contents/MacOS/tokquill --json status
 
 生成通用 bin/TokQuill.app。可复制到“应用程序”后打开。无参数构建使用 ad hoc 签名。需要复用钥匙串中的开发证书时，按[本地签名、安装与回退](macos-local-update.md)使用空输出目录和 `--local`。公开分发前另需 Developer ID 签名、公证、票据与新机器验证。不要覆盖现有安装而未备份。
 
+macOS 使用内嵌窗口按钮。Wails 3.1.0 需要通过 WebKit 私有属性关闭 WebView 背景，侧栏才能透出系统材质。仅 `--local` 开发包添加 `private_mac_apis` 构建标签。常规 `production` 和无参数脚本保留不透明回退。公开分发应从常规构建重新打包。
+
 ## Windows PowerShell
 
 安装 Microsoft WebView2 Evergreen Runtime。隔离环境由管理员提供[离线安装包](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)。应用只预检，不自动下载。用 `./scripts/package-windows.ps1 -Arch amd64` 或 `-Arch arm64` 生成图标、清单和 bin 下对应的 exe。开发编译也可在资源准备后直接执行以下命令。

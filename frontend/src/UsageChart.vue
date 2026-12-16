@@ -85,7 +85,7 @@ function move(event: KeyboardEvent, index: number) {
 </script>
 
 <template>
-  <div class="chart" ref="chart">
+  <div class="card chart" ref="chart">
     <div class="chart-title">
       <h2>{{ today ? '近 7 天用量' : sparse ? '有记录的日期' : '每日用量' }}</h2>
       <div class="legend">
@@ -172,7 +172,7 @@ function move(event: KeyboardEvent, index: number) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding-block: 2px;
+  padding: var(--space) var(--inset);
 }
 .chart-title, .legend, .legend span {
   display: flex;
@@ -209,8 +209,8 @@ function move(event: KeyboardEvent, index: number) {
 .plot {
   display: flex;
   flex: 1;
-  min-height: 180px;
-  margin-top: 16px;
+  min-height: clamp(126px, calc(36vh - 95px), 320px);
+  margin-top: 8px;
   font-size: var(--caption);
   color: var(--muted);
 }

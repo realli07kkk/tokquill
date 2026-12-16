@@ -34,12 +34,28 @@ try {
   const shortcut = (key) => page.keyboard.press(mod + '+' + key)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const dates = page.getByRole('radiogroup', { name: '统计日期' }).getByRole('radio')
+  const css = (selector, property) => page.locator(selector).first().evaluate(
+    (el, key) => getComputedStyle(el).getPropertyValue(key).trim(), property,
+  )
 
   await open()
+  assert.equal(await page.locator('.activity span').count(), 0, '空闲时不显示常驻状态栏')
+  if (mod === 'Meta') {
+    assert.equal(await css('.window-grip', 'height'), '44px')
+    assert.equal(await css('header', '--wails-draggable'), 'drag')
+    for (const selector of ['header input', 'header .action', '.agentselect']) {
+      assert.equal(await css(selector, '--wails-draggable'), 'no-drag')
+    }
+  }
   await dates.first().focus()
   await page.keyboard.press('ArrowRight')
   assert(await dates.nth(1).isChecked())
   assert.equal(await page.locator('header').evaluate((el) => el.offsetHeight), 60)
+  const indicator = page.locator('header .segments i')
+  await indicator.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+  const thumb = await indicator.boundingBox()
+  const checked = await dates.nth(1).boundingBox()
+  assert(Math.abs(thumb.x - checked.x) < 1 && Math.abs(thumb.width - checked.width) < 1)
   await dates.last().check()
   await page.getByLabel('开始日').fill('')
   await page.getByRole('alert').waitFor()
@@ -59,6 +75,10 @@ try {
   )
   assert.deepEqual(await overflow('.content'), [0, 0])
   assert.deepEqual(await overflow('.breakdown'), [0, 0])
+  assert.equal(await page.locator('.overview > .card').count(), 3)
+  assert.equal(await page.locator('.summary dd').count(), 4)
+  assert.match(await page.locator('.input-total').innerText(), /1,024,320/)
+  assert.match(await page.locator('.summary-head').innerText(), /224 次请求/)
   const bars = page.locator('.slot')
   await bars.first().focus()
   await page.keyboard.press('End')
@@ -208,6 +228,9 @@ try {
   await open('?slow&incomplete')
   await page.getByText('扫描中，已新增 8 条').waitFor()
   await page.getByText(/部分来源尚未完成扫描/).waitFor()
+  const pill = await page.locator('.activity span').boundingBox()
+  assert(pill.x + pill.width <= (await page.locator('main').boundingBox()).x, '扫描进度不遮挡统计')
+  assert.equal(await css('header .segments i', 'transition-duration'), '0s')
   assert.equal(await page.locator('.spin').evaluate((el) => getComputedStyle(el).animationName), 'none')
   await button('停止扫描').click()
   await page.getByText(/已停止扫描/).waitFor()
