@@ -1,20 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
-import {
-  Plus,
-  FolderPlus,
-  PackageOpen,
-  RefreshCw,
-  ShieldCheck,
-  Power,
-  Folder,
-  Trash2,
-  Box,
-  Command,
-  Sparkles,
-  Settings2,
-  X,
-} from '@lucide/vue'
+import { Plus, FolderPlus, PackageOpen, RefreshCw, ShieldCheck, Trash2, Check, X } from '@lucide/vue'
+import Segments from './Segments.vue'
 import {
   time,
   size,
@@ -25,6 +12,11 @@ import {
   type Status,
   type Settings,
 } from './data'
+const themes = [
+  { value: 'auto', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+]
 const resultLabels: Record<string, string> = {
   success: '成功',
   running: '扫描中',
@@ -58,6 +50,12 @@ const step = ref(''),
   saving = ref(false),
   seconds = ref(Number(props.status.scan_interval_seconds)),
   digest = ref(props.status.digest)
+const validInterval = computed(
+  () => Number.isInteger(seconds.value) && seconds.value >= 5 && seconds.value <= 3600,
+)
+const canSave = computed(
+  () => !saving.value && validInterval.value && seconds.value !== Number(props.status.scan_interval_seconds),
+)
 const sections = computed(() =>
   ['builtin', 'custom'].map((kind) => ({
     kind,
@@ -70,6 +68,12 @@ const titles: Record<string, string> = {
   revoke: '撤销插件信任',
   rescan: '重建扫描进度',
 }
+const confirmLabels: Record<string, string> = {
+  trust: '确认信任',
+  enable: '授权并启用',
+  revoke: '撤销信任',
+  rescan: '重建进度',
+}
 const latest = (a: Agent) =>
   Math.max(
     0,
@@ -78,11 +82,12 @@ const latest = (a: Agent) =>
 async function load() {
   try {
     settings.value = await props.api.call('settings')
+    return true
   } catch (e) {
     emit('error', e)
   }
 }
-onMounted(load)
+onMounted(() => { void load() })
 async function choose() {
   try {
     const p = await props.api.pick()
@@ -102,7 +107,7 @@ async function open(op: string, a?: Agent) {
       plugin.value = await props.api.call<Plugin>('inspect', { path: path.value })
     }
     if (op === 'enable' && a) {
-      await load()
+      if (!(await load())) return
       paths.value = (settings.value?.config.agents[a.agent_id]?.roots ?? []).map((r) => r.path)
       if (!paths.value.length) {
         await choose()
@@ -136,7 +141,13 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       path: op === 'trust' ? path.value : '',
       fingerprint: op === 'trust' ? plugin.value!.fingerprint : '',
     })
-    emit('flash', op === 'trust' ? '已信任，请单独授权目录' : '设置已保存')
+    const messages: Record<string, string> = {
+      trust: '已信任插件，请单独授权目录',
+      revoke: '已撤销插件信任',
+      disable: '已停用来源，历史用量仍保留',
+      interval: '已保存扫描间隔',
+    }
+    emit('flash', messages[op] ?? '已保存授权目录')
     if (op === 'interval') {
       const st = await props.api.call<Status>('status')
       digest.value = st.digest
@@ -151,175 +162,164 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
   }
 }
 </script>
+
 <template>
-  <template v-if="!props.settings">
-    <div v-for="section in sections" :key="section.kind" class="card block">
-      <div class="sectionhead">
+  <div v-if="!props.settings" class="manage">
+    <section v-for="section in sections" :key="section.kind">
+      <div class="group-head">
         <h2>{{ section.kind === 'builtin' ? '内置 Agent' : '自定义插件' }}</h2>
-        <button v-if="section.kind === 'custom'" @click="open('trust')">
+        <button v-if="section.kind === 'custom'" :disabled="saving" @click="open('trust')">
           <PackageOpen />导入本地插件
         </button>
         <span v-else class="muted small">实验性适配 · 仅扫描已授权目录</span>
       </div>
-      <div v-for="a in section.items" :key="a.agent_id" class="agentrow">
-        <span class="agentmark" :class="{ cl: a.agent_id.includes('claude') }"
-          ><Box v-if="section.kind === 'custom'" /><Sparkles
-            v-else-if="a.agent_id.includes('claude')" /><Command v-else
-        /></span>
-        <div class="grow details">
-          <strong :title="a.name" class="truncate">{{ a.name }}</strong>
-          <span class="badge" :class="{ good: a.enabled && a.authorized && !a.issue }">{{
-            !a.trusted ? '未信任' : !a.enabled ? '已停用' : a.authorized ? '已启用' : '待授权'
-          }}</span>
-          <p v-if="a.issue" class="quality">{{ a.issue }}</p>
-          <p v-else>
-            {{ section.kind === 'custom' ? a.agent_id + ' · v' + a.version + ' · ' : ''
-            }}{{ a.roots }} 个目录 ·
-            {{
-              latest(a)
-                ? '上次成功 ' + time(String(latest(a))) + ' UTC'
-                : a.agent_id === 'builtin.codex'
-                  ? '建议选择 ~/.codex/sessions'
-                  : a.agent_id === 'builtin.claude-code'
-                    ? '建议选择 ~/.claude/projects'
-                    : '暂无扫描记录'
-            }}
+      <div v-for="a in section.items" :key="a.agent_id" class="source">
+        <div class="identity">
+          <strong class="selectable">{{ a.name }}</strong>
+          <p v-if="section.kind === 'custom'" class="selectable">{{ a.agent_id }} · v{{ a.version }}</p>
+        </div>
+        <div class="details grow">
+          <div class="state">
+            <Check v-if="a.trusted && a.enabled && a.authorized && !a.issue" />
+            {{ !a.trusted ? '未信任' : !a.enabled ? '已停用' : a.authorized ? '已启用' : '待授权' }}
+            <span class="muted small">{{ a.roots }} 个目录</span>
+          </div>
+          <p v-if="a.issue" class="issue selectable">{{ a.issue }}</p>
+          <p v-else-if="latest(a)">上次成功 {{ time(String(latest(a))) }} UTC</p>
+          <p v-else-if="a.agent_id === 'builtin.codex'">建议选择 <code>~/.codex/sessions</code></p>
+          <p v-else-if="a.agent_id === 'builtin.claude-code'">建议选择 <code>~/.claude/projects</code></p>
+          <p v-else>暂无扫描记录</p>
+        </div>
+        <div class="actions">
+          <button
+            v-if="a.enabled && a.authorized"
+            :disabled="busy"
+            @click="emit('scan', a.agent_id, false)"
+            :title="'扫描 ' + a.name"
+            :aria-label="'扫描 ' + a.name"
+            class="icon"
+          >
+            <RefreshCw />
+          </button>
+          <button v-if="a.trusted" :disabled="saving" @click="open('enable', a)">
+            <FolderPlus />{{ a.enabled ? '管理目录' : '选择目录' }}
+          </button>
+          <button v-if="a.enabled" :disabled="saving" @click="apply('disable', a.agent_id)">
+            停用
+          </button>
+          <button
+            v-if="section.kind === 'custom' && a.trusted"
+            :disabled="saving"
+            @click="open('revoke', a)"
+            class="link danger"
+          >撤销信任</button>
+        </div>
+      </div>
+      <div v-if="section.kind === 'custom'" class="plugins">
+        <p v-if="!section.items.length">尚未导入插件。可选择支持 NDJSON v1 的本地插件目录。</p>
+        <p><ShieldCheck />导入时只检查文件。信任并启用后，插件以当前用户权限运行。</p>
+      </div>
+    </section>
+  </div>
+
+  <div v-else class="manage">
+    <section>
+      <div class="group-head"><h2>偏好设置</h2></div>
+      <div class="setting">
+        <span class="grow">外观</span>
+        <Segments
+          label="应用主题"
+          :items="themes"
+          :model-value="mode"
+          @update:model-value="emit('theme', $event)"
+        />
+      </div>
+      <div class="setting">
+        <div class="grow">
+          <label for="interval">自动扫描</label>
+          <p id="interval-hint" :class="{ issue: !validInterval }">
+            窗口运行时生效，间隔为 5 至 3600 秒的整数。
           </p>
         </div>
-        <button
-          v-if="a.enabled && a.authorized"
-          :disabled="busy"
-          @click="emit('scan', a.agent_id, false)"
-          title="扫描此 Agent"
-          aria-label="扫描此 Agent"
-          class="icon"
-        >
-          <RefreshCw />
-        </button>
-        <button v-if="a.trusted" @click="open('enable', a)">
-          <FolderPlus />{{ a.enabled ? '管理目录' : '选择目录' }}
-        </button>
-        <button
-          v-if="a.enabled"
-          @click="apply('disable', a.agent_id)"
-          title="停用"
-          aria-label="停用"
-          class="icon"
-        >
-          <Power />
-        </button>
-        <button
-          v-if="section.kind === 'custom' && a.trusted"
-          @click="open('revoke', a)"
-          class="link danger"
-        >
-          撤销
-        </button>
+        <input
+          id="interval"
+          aria-label="自动扫描间隔"
+          aria-describedby="interval-hint"
+          :aria-invalid="!validInterval"
+          type="number"
+          min="5"
+          max="3600"
+          v-model.number="seconds"
+          @keydown.enter.prevent="canSave && apply('interval', '')"
+          @keydown.esc="seconds = Number(status.scan_interval_seconds)"
+        />
+        秒
+        <button :disabled="!canSave" @click="apply('interval', '')">保存</button>
       </div>
-      <div v-if="!section.items.length" class="blank">
-        <Box />尚未安装插件，支持导入符合 NDJSON v1 的本地程序。
-      </div>
-    </div>
-    <p class="footnote"><ShieldCheck />导入只检查文件。信任并启用后，插件以当前用户权限运行。</p>
-  </template>
-  <template v-else>
-    <div class="card block">
-      <div class="sectionhead">
-        <h2>偏好设置</h2>
-        <Settings2 />
-      </div>
-      <div class="setting">
-        <div class="grow">
-          <strong>外观</strong>
-          <p>应用主题</p>
-        </div>
-        <div class="seg">
-          <button
-            v-for="(v, k) in { auto: '跟随系统', light: '浅色', dark: '深色' }"
-            :key="k"
-            :class="{ selected: mode === k }"
-            @click="emit('theme', k)"
-          >
-            {{ v }}
-          </button>
-        </div>
-      </div>
-      <div class="setting">
-        <div class="grow">
-          <strong>自动扫描</strong>
-          <p>仅窗口运行时生效，间隔 5–3600 秒</p>
-        </div>
-        <input aria-label="自动扫描间隔" type="number" min="5" max="3600" v-model.number="seconds" /> 秒
-        <button
-          :disabled="
-            saving ||
-            seconds === Number(status.scan_interval_seconds) ||
-            !Number.isInteger(seconds) ||
-            seconds < 5 ||
-            seconds > 3600
-          "
-          @click="apply('interval', '')"
-        >
-          保存
-        </button>
-      </div>
-    </div>
-    <div class="card block">
-      <div class="sectionhead">
+    </section>
+    <section>
+      <div class="group-head">
         <h2>本地存储</h2>
-        <span>v{{ status.version }}</span>
+        <span class="muted small">TokQuill v{{ status.version }}</span>
       </div>
       <div class="setting">
-        <Folder /><span>工作区</span><span class="grow"></span
-        ><code class="truncate" :title="settings?.workspace">{{ settings?.workspace }}</code>
+        <span>工作区</span>
+        <code class="workspace">{{ settings?.workspace ?? '—' }}</code>
       </div>
       <div class="setting">
         <div class="grow">
-          <strong>{{ size(status.database_bytes) }} 数据库 · {{ size(status.wal_bytes) }} WAL</strong>
-          <p>保留 30 个 UTC 日期的明细，日汇总和去重身份长期保留。</p>
+          数据库 {{ size(status.database_bytes) }} · WAL {{ size(status.wal_bytes) }}
+          <p>明细保留最近 30 个 UTC 日期，日汇总和去重身份长期保留。</p>
         </div>
         <span>{{ number(status.tombstones) }} 条已归档</span>
       </div>
       <div class="setting">
         <div class="grow">
-          <strong>扫描日志</strong>
-          <p>仅记录阶段、状态码、计数与耗时。按 UTC 日轮转，最多保留 7 个文件。</p>
+          扫描日志
+          <p>只记阶段、状态码、计数与耗时。按 UTC 日轮转，最多保留 7 个文件。</p>
         </div>
         <code>logs/</code>
       </div>
       <div class="setting">
-        <span>上次清理</span><span class="grow"></span
-        >{{ status.cleanup ? time(status.cleanup.at_ms) + ' UTC' : '尚未执行' }}
+        <span>上次清理</span>
+        {{ status.cleanup ? time(status.cleanup.at_ms) + ' UTC' : '尚未执行' }}
       </div>
-    </div>
-    <div class="card block">
-      <div class="sectionhead"><h2>授权与扫描诊断</h2></div>
-      <div class="setting" v-for="a in status.agents" :key="a.agent_id">
-        <div class="grow details">
+    </section>
+    <section>
+      <div class="group-head"><h2>授权与扫描诊断</h2></div>
+      <div class="source diagnostic" v-for="a in status.agents" :key="a.agent_id">
+        <div class="identity">
           <strong>{{ a.name }}</strong>
           <p>{{ a.roots }} 个目录 · {{ a.authorized ? '已授权' : '未授权' }}</p>
-          <p v-for="(s, i) in status.scans.filter((r) => r.agent_id === a.agent_id)" :key="i">
-            新增 {{ s.inserted }} · 跳过 {{ s.skipped }} ·
-            {{ s.issue || resultLabels[s.result] || s.result }}
+        </div>
+        <div class="details grow">
+          <p
+            v-for="(s, i) in status.scans.filter((r) => r.agent_id === a.agent_id)"
+            :key="i"
+            class="selectable"
+          >
+            <span :class="{ issue: s.issue }">{{ s.issue || resultLabels[s.result] || s.result }}</span>
+            · 新增 {{ number(s.inserted) }} · 跳过 {{ number(s.skipped) }}
           </p>
         </div>
         <button v-if="a.enabled && a.authorized" :disabled="busy" @click="open('rescan', a)">
           重建进度
         </button>
       </div>
-    </div>
-  </template>
-  <dialog ref="dialog">
-    <div class="sectionhead">
-      <h2>{{ titles[step] }}</h2>
-      <button class="icon" aria-label="关闭" @click="dialog?.close()"><X /></button>
+    </section>
+  </div>
+
+  <dialog ref="dialog" aria-labelledby="dialog-title" @cancel="saving && $event.preventDefault()">
+    <div class="dialog-title">
+      <h2 id="dialog-title">{{ titles[step] }}</h2>
+      <button class="icon" :disabled="saving" aria-label="关闭" @click="dialog?.close()"><X /></button>
     </div>
     <div class="dialogbody">
       <template v-if="step === 'trust' && plugin">
         <strong>{{ plugin.display_name }} · {{ plugin.version }}</strong>
-        <p>{{ plugin.agent_id }} · {{ plugin.entry }}</p>
+        <p class="selectable">{{ plugin.agent_id }} · {{ plugin.entry }}</p>
         <p>复合指纹 SHA-256</p>
-        <code>{{ plugin.fingerprint }}</code>
+        <code class="fingerprint">{{ plugin.fingerprint }}</code>
         <p>签名检查 · {{ plugin.signature === 'intact' ? '校验通过，仍需核实发布者' : '未验证' }}</p>
         <div class="alert">
           插件将以当前用户权限运行。宿主无法限制其联网或访问其他文件。仅信任已审查的程序。
@@ -327,34 +327,197 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       </template>
       <template v-else-if="step === 'enable'">
         <strong>{{ selected?.name }}</strong>
-        <p>确认后将使用以下完整目录列表，并立即扫描。</p>
+        <p>确认后将用以下列表替换全部授权目录，并立即扫描。</p>
         <div class="path" v-for="(p, i) in paths" :key="p">
-          <code>{{ p }}</code><button class="icon" aria-label="移除目录" @click="paths.splice(i, 1)">
+          <code>{{ p }}</code>
+          <button class="icon" aria-label="移除目录" :disabled="saving" @click="paths.splice(i, 1)">
             <Trash2 />
           </button>
         </div>
-        <button @click="choose"><Plus />添加目录</button>
-        <label class="shared"
-          ><input type="checkbox" v-model="shared" />允许与其他 Agent
-          共用目录，可能重复统计同一份用量</label
-        >
+        <button :disabled="saving" @click="choose"><Plus />添加目录</button>
+        <label class="shared">
+          <input type="checkbox" v-model="shared" :disabled="saving" />
+          允许与其他 Agent 共用目录，可能重复统计同一份用量
+        </label>
       </template>
       <p v-else-if="step === 'revoke'">
-        停止执行 {{ selected?.name }} 并撤销该用户所有工作区的授权。保留历史用量、原始文件和安装副本。
+        停止执行 {{ selected?.name }} 并撤销当前用户所有工作区的授权。历史用量、原始文件和安装副本会保留。
       </p>
       <p v-else>
         重新读取 {{ selected?.name }} 的已授权目录。保留既有事件、日汇总和去重身份。源日志不会被修改。
       </p>
     </div>
     <footer>
-      <button @click="dialog?.close()">取消</button
-      ><button
-        class="primary"
-        :disabled="saving || (step === 'enable' && !paths.length)"
+      <button autofocus :disabled="saving" @click="dialog?.close()">取消</button>
+      <button
+        :class="step === 'revoke' ? 'danger' : 'primary'"
+        :disabled="saving || (step === 'enable' && !paths.length) || (step === 'rescan' && busy)"
         @click="apply(step)"
       >
-        {{ step === 'trust' ? '确认信任' : step === 'enable' ? '授权并启用' : '确认' }}
+        {{ saving ? '正在保存…' : confirmLabels[step] }}
       </button>
     </footer>
   </dialog>
 </template>
+
+<style scoped>
+.manage {
+  max-width: 1120px;
+  margin-inline: auto;
+}
+section {
+  padding-top: 22px;
+}
+.group-head, .setting, .source, .state, .actions, .plugins p, .dialog-title, .path, .shared, footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.group-head, .setting, .dialog-title, .path {
+  justify-content: space-between;
+}
+.group-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.setting, .source {
+  padding-block: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.source {
+  gap: 16px;
+  padding-block: 18px;
+}
+.diagnostic {
+  padding-block: 11px;
+}
+.identity {
+  width: 22%;
+  overflow-wrap: anywhere;
+}
+.identity strong {
+  font-size: var(--label);
+}
+.diagnostic strong {
+  font-size: var(--body);
+  font-weight: 500;
+}
+.details, p {
+  overflow-wrap: anywhere;
+}
+p:not(:first-child) {
+  margin-top: 4px;
+}
+.issue {
+  color: var(--amber);
+}
+.state svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.actions .danger {
+  padding-inline: 6px;
+}
+.plugins {
+  padding: 20px 0;
+}
+.plugins p:first-child {
+  font-size: var(--body);
+  color: var(--text);
+}
+.plugins p + p {
+  margin-top: 12px;
+}
+.setting input {
+  width: 84px;
+  text-align: right;
+}
+code {
+  font: var(--caption)/1.6 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.workspace {
+  max-width: 80%;
+  text-align: right;
+}
+dialog {
+  width: min(472px, 92vw);
+  max-height: 90vh;
+  background: var(--canvas);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0;
+  overflow: hidden;
+}
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+dialog::backdrop {
+  background: var(--scrim);
+}
+.dialog-title {
+  padding: 14px 16px 0 22px;
+}
+.dialog-title h2 {
+  font-size: var(--heading);
+}
+.dialogbody {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 14px 22px 20px;
+}
+.dialogbody p {
+  font-size: var(--body);
+  color: var(--text);
+  line-height: 1.7;
+}
+.dialogbody p + p {
+  margin-top: 12px;
+}
+.dialogbody .alert {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+}
+.fingerprint, .path {
+  background: var(--sidebar);
+  border-radius: var(--radius);
+  margin: 8px 0;
+  padding: 6px 8px;
+}
+.fingerprint {
+  display: block;
+}
+.path .icon:hover {
+  color: var(--danger);
+}
+.path + button {
+  margin-top: 4px;
+}
+.shared {
+  font-size: var(--caption);
+  margin-top: 16px;
+}
+.shared input {
+  height: 15px;
+  width: 15px;
+  flex: none;
+  margin: 0;
+}
+footer {
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  justify-content: flex-end;
+}
+footer button {
+  min-width: 72px;
+}
+@media (max-width: 800px) {
+  .source { flex-wrap: wrap; }
+  .details { min-width: 160px; }
+  .actions { margin-left: auto; }
+}
+</style>

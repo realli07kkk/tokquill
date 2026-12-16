@@ -16,6 +16,16 @@ const agents = ['Codex', 'Claude Code'].map((name, i) => ({
   roots: empty ? '0' : '1',
   version: '0.1.0',
 }))
+if (options.has('plugin')) {
+  agents.push({
+    ...agents[0],
+    agent_id: 'custom.example',
+    name: '示例插件',
+    origin: 'custom',
+  })
+}
+const source = options.has('long') ? '/example/' + 'sample-project/'.repeat(15) : '/example/source'
+let interval = '30'
 const row = (key: string, n: number) => {
   const metric = (sum: number): Metric => ({
     sum: String(sum),
@@ -39,7 +49,7 @@ const row = (key: string, n: number) => {
 }
 const api = {
   async pick() {
-    return '/example/source'
+    return source
   },
   async call(op: string, r: any = {}) {
     switch (op) {
@@ -48,10 +58,16 @@ const api = {
           version: '0.1.0',
           agents,
           coverage: empty ? 'none' : options.has('incomplete') ? 'partial' : 'complete',
-          scan_interval_seconds: '30',
+          scan_interval_seconds: interval,
           scans: empty
             ? []
-            : agents.map((a) => ({ agent_id: a.agent_id, last_success_ms: String(Date.now()) })),
+            : agents.map((a) => ({
+                agent_id: a.agent_id,
+                last_success_ms: String(Date.now()),
+                result: 'success',
+                inserted: '0',
+                skipped: '0',
+              })),
           tombstones: '321',
           database_bytes: '234567',
           wal_bytes: '1000',
@@ -104,7 +120,19 @@ const api = {
           retained_from: day(-29),
         }
       case 'settings':
-        return { workspace: '/example', config: { agents: {} } }
+        return { workspace: source, config: { agents: {} } }
+      case 'interval':
+        interval = String(r.interval)
+        return {}
+      case 'inspect':
+        return {
+          agent_id: 'custom.example',
+          display_name: '示例插件',
+          version: '1.0.0',
+          entry: 'example',
+          signature: 'intact',
+          fingerprint: '1234567890abcdef'.repeat(4),
+        }
       case 'rescan':
         return { results: [] }
     }
