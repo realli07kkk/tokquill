@@ -12,3 +12,5 @@
 [样例交互](../testdata/success.ndjson) 应按方向逐帧执行。[拒绝样本](../testdata/reject.ndjson) 每行独立。用 `go test ./internal/protocol` 验证。字段语义见[统计口径](design.md)。身份使用稳定请求级元数据的长度明确编码与 SHA-256，不能只依赖位置、时间、用量、版本。身份版本变化需切换命名空间或另行迁移。状态版本变化需显式重放。
 
 控制字符范围由 JSON 解码为字符后再编译正则，避免 Go 正则不支持双重转义的 Unicode 模式。协议字段约束保持一致。
+
+[独立 Go 示例](../examples/toy) 只读取固定的两个合成追加文件。签名结果 intact 在 macOS 仅表示 codesign 严格校验通过，可包含临时签名，Windows 使用离线缓存 WinVerifyTrust。不能据此确认发布者。未验证签名也需要用户逐个指纹明确批准。

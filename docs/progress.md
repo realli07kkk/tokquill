@@ -11,3 +11,7 @@ macOS arm64，Go 1.27.4，Node 26，Xcode clang 21。`go test ./...` 覆盖计�
 ## M1 授权
 
 配置锁、摘要冲突、损坏保护、重复目录、复制工作区、撤销测试通过。Windows amd64 平台层交叉编译通过。两文件更新失败时以独立授权和配置一致为执行条件，可能需要重新确认。
+
+## M1 进程
+
+独立示例在 examples/toy 运行 go test ./... 比对完整交互。本机真实子进程测过超量 stdout 和 stderr、握手超时、缺失结束帧、尾随帧、异常退出、错误指纹和篡改副本。Windows Job Object 仅交叉编译。
