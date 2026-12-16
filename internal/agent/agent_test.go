@@ -2,6 +2,7 @@ package agent
 
 import (
 	"github.com/realli07kkk/tokquill/internal/core"
+	"path/filepath"
 	"testing"
 )
 
@@ -10,6 +11,32 @@ type noop struct{ Adapter }
 func (noop) Descriptor() core.Descriptor {
 	return core.Descriptor{ID: "builtin.test", Version: "1", Identity: 1, State: 1}
 }
+
+func TestRoamingDirectory(t *testing.T) {
+	home, roaming, custom := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", roaming)
+	t.Setenv("SAMPLE_ROOT", "")
+	d := Directories{Darwin: ".sample/sessions", Windows: "sample/sessions", WindowsRoaming: true, BaseEnv: "SAMPLE_ROOT"}
+	if d.resolve("darwin") != filepath.Join(home, ".sample", "sessions") ||
+		d.resolve("windows") != filepath.Join(roaming, "sample", "sessions") {
+		t.Fatal("wrong platform base")
+	}
+	t.Setenv("APPDATA", "")
+	if d.resolve("windows") != filepath.Join(home, "AppData", "Roaming", "sample", "sessions") {
+		t.Fatal("missing fallback")
+	}
+	t.Setenv("APPDATA", "//remote/share")
+	if d.resolve("windows") != "" {
+		t.Fatal("accepted remote base")
+	}
+	t.Setenv("SAMPLE_ROOT", custom)
+	if d.resolve("windows") != filepath.Join(custom, "sessions") {
+		t.Fatal("explicit local override ignored")
+	}
+}
+
 func TestRegistry(t *testing.T) {
 	r := Registry{}
 	item := Registration{Adapter: noop{}, Name: "test", Dirs: Directories{Darwin: "data/log", Windows: "data/win"}}

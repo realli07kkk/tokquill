@@ -13,11 +13,11 @@ type record struct{}
 
 func (record) Restore([]string, func(int64) ([]byte, error)) error { return nil }
 func (record) State() []string                                     { return nil }
-func (record) Line(b []byte, _ int64) (*core.Event, string, error) {
+func (record) Line(b []byte, _ int64) (*Sample, string, error) {
 	if !strings.HasPrefix(string(b), "id") {
 		return nil, "", core.Code("BAD_FORMAT")
 	}
-	return &core.Event{Key: core.Key(string(b)), Output: core.Ptr(int64(1))}, "", nil
+	return &Sample{Event: core.Event{Key: core.Key(string(b)), Output: core.Ptr(int64(1))}}, "", nil
 }
 func TestAppend(t *testing.T) {
 	root := core.Root{ID: "root", Path: t.TempDir()}
@@ -26,7 +26,7 @@ func TestAppend(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer d.Close()
-	a := JSONL{core.Descriptor{ID: "builtin.test", Identity: 1, State: 1}, func() Parser { return record{} }}
+	a := JSONL{Info: core.Descriptor{ID: "builtin.test", Identity: 1, State: 1}, New: func() Parser { return record{} }}
 	scan := func(n int64) {
 		t.Helper()
 		s, e := d.Start(t.Context(), a.Info, root.ID, false, nil)
@@ -70,7 +70,7 @@ func TestStopBeforeUnsupported(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer d.Close()
-	a := JSONL{core.Descriptor{ID: "builtin.test", Identity: 1, State: 1}, func() Parser { return record{} }}
+	a := JSONL{Info: core.Descriptor{ID: "builtin.test", Identity: 1, State: 1}, New: func() Parser { return record{} }}
 	if e = os.WriteFile(filepath.Join(root.Path, "events.jsonl"), []byte("id1\nunknown\nid2\n"), 0600); e != nil {
 		t.Fatal(e)
 	}

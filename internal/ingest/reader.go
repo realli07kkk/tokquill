@@ -8,11 +8,8 @@ import (
 	"errors"
 	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/core"
-	"github.com/realli07kkk/tokquill/internal/platform"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,76 +20,26 @@ const maxLine = 16 << 20
 type Parser interface {
 	Restore([]string, func(int64) ([]byte, error)) error
 	// 返回错误时不得推进状态，读取器会先提交此前已经确认的行。
-	Line([]byte, int64) (*core.Event, string, error)
+	Line([]byte, int64) (*Sample, string, error)
 	State() []string
 }
 type JSONL struct {
-	Info core.Descriptor
-	New  func() Parser
+	Info   core.Descriptor
+	New    func() Parser
+	Select Selector
 }
 
 func (a JSONL) Descriptor() core.Descriptor { return a.Info }
 func (a JSONL) Scan(ctx context.Context, r core.Root, s agent.Sink) error {
-	root, e := os.OpenRoot(r.Path)
-	if e != nil {
-		return core.Denied
+	selectFile := a.Select
+	if selectFile == nil {
+		selectFile = func(_ *os.Root, path string, dir bool) (bool, error) {
+			return dir || strings.HasSuffix(strings.ToLower(path), ".jsonl"), nil
+		}
 	}
-	defer root.Close()
-	seen := map[string]bool{}
-	var partial error
-	e = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			partial = core.Denied
-			return nil
-		}
-		st, e := entry.Info()
-		if e != nil {
-			partial = core.Denied
-			return nil
-		}
-		if platform.IsLink(st) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !st.Mode().IsRegular() || !strings.HasSuffix(strings.ToLower(path), ".jsonl") {
-			return nil
-		}
-		f, e := root.Open(filepath.FromSlash(path))
-		if e != nil {
-			partial = core.Denied
-			return nil
-		}
-		defer f.Close()
-		info, e := f.Stat()
-		if e != nil || !os.SameFile(info, st) || !info.Mode().IsRegular() {
-			partial = core.Denied
-			return nil
-		}
-		identity, e := fileID(f, info)
-		if e != nil {
-			partial = core.Denied
-			return nil
-		}
-		if seen[identity] {
-			return nil
-		}
-		seen[identity] = true
-		e = scanFile(ctx, s, f, info.Size(), core.Source{Key: core.Key(path), Generation: identity, Role: "usage"}, a.New)
-		if e == core.Code("BAD_FORMAT") || e == core.Code("UNSUPPORTED_SOURCE") || e == core.Code("RESOURCE_LIMIT") || e == core.Denied || e == core.Code("AMBIGUOUS_ID") {
-			partial = e
-			return nil
-		}
-		return e
+	return Walk(ctx, r, selectFile, func(file File) error {
+		return scanFile(ctx, s, file.File, file.Size, file.Source, a.New)
 	})
-	if e != nil {
-		return e
-	}
-	return partial
 }
 
 // 只保存已读边界和文件开头的摘要。轮转或边界变化时进入另一代，留给事件键去重。
@@ -184,7 +131,6 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 	}
 	rd := bufio.NewReaderSize(io.NewSectionReader(f, at, size-at), 65536)
 	var batch core.Batch
-	diag := map[string]int64{}
 	flush := func() error {
 		if at == cp.Cursor.Offset() {
 			return nil
@@ -195,12 +141,8 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 		}
 		batch.Rev = cp.Rev
 		batch.Cursor = &core.Cursor{Position: strconv.FormatInt(at, 10), State: append([]string{h}, parser.State()...)}
-		for k, v := range diag {
-			batch.Diagnostics = append(batch.Diagnostics, core.Diagnostic{Code: k, Count: v})
-		}
 		cp, e = s.Commit(batch)
 		batch = core.Batch{}
-		clear(diag)
 		return e
 	}
 	for {
@@ -221,7 +163,7 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 			return core.Denied
 		}
 		raw := clean(b, at)
-		var ev *core.Event
+		var ev *Sample
 		var code string
 		if !utf8.Valid(raw) {
 			e = core.Code("BAD_FORMAT")
@@ -234,12 +176,7 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 			}
 			return e
 		}
-		if code != "" {
-			diag[code]++
-		}
-		if ev != nil {
-			batch.Events = append(batch.Events, *ev)
-		}
+		Add(&batch, ev, code)
 		at += int64(len(b))
 		if len(batch.Events) >= 256 || at-cp.Cursor.Offset() >= 1<<20 {
 			if e = flush(); e != nil {

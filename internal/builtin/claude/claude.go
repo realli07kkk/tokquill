@@ -41,7 +41,7 @@ type record struct {
 	}
 }
 
-func (parser) Line(b []byte, _ int64) (*core.Event, string, error) {
+func (parser) Line(b []byte, _ int64) (*ingest.Sample, string, error) {
 	var header struct{ Type string }
 	if json.Unmarshal(b, &header) != nil {
 		return nil, "MALFORMED_RECORD", nil
@@ -76,7 +76,7 @@ func (parser) Line(b []byte, _ int64) (*core.Event, string, error) {
 	if e != nil || at.UnixMilli() < 0 {
 		return nil, "MALFORMED_RECORD", nil
 	}
-	ev := &core.Event{Key: core.Key("claude-v1", r.Request, m.ID), At: at.UnixMilli(), Input: u.Input, Read: u.Read, Write: u.Write, Output: u.Output}
+	ev := &ingest.Sample{Event: core.Event{Key: core.Key("claude-v1", r.Request, m.ID), At: at.UnixMilli(), Input: u.Input, Read: u.Read, Write: u.Write, Output: u.Output}}
 	if r.CWD != "" {
 		ev.Project = core.Ptr(core.Key(r.CWD))
 	}

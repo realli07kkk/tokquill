@@ -18,6 +18,8 @@ Go 1.27 的 CLI 在创建 Wails 窗口前分流。Vue 3 桌面和 CLI 复用 ser
 
 工作区优先级为 --workspace、TOKQUILL_DATA_DIR、平台应用数据目录的 TokQuill。用户信任库位于独立的 TokQuillHost。原始日志只读，正文不出解析器。项目以摘要显示，目录仅用于配置、授权和本机选择，不写诊断。
 
+内置解析器在打开文件前按来源筛选目录和文件名。单条用量可以同时带请求时长，读取器将两者转换为同一批次的事件与绑定。单条损坏或全未知的用量只报告固定诊断码，宿主照常验证批次和事实一致性。
+
 ## 存储实现
 
 [SQLite v1](../internal/storage/001.sql) 使用独立读写池和 WAL。写侧 IMMEDIATE，读侧 mode=ro 和 query_only，启动检查应用号、版本、完整 DDL 与连接 PRAGMA。只读命令不建库。批次条件更新需同时命中作用域、代际、旧位置和 rev。事实指纹是规范化后的 [at_ms,project_key,model,link_key,input,cache_read,cache_write,output,input_total] 紧凑 JSON 的 SHA-256。
@@ -30,6 +32,6 @@ Go 1.27 的 CLI 在创建 Wails 窗口前分流。Vue 3 桌面和 CLI 复用 ser
 
 ### 默认目录和授权
 
-内置注册声明 macOS 与 Windows 的相对目录。每个平台的插件包声明一个 `default_dir`。宿主在桌面设置中拼接本机路径，普通状态、概览、列表和诊断不输出展开后的目录。声明和查看设置不探测目录，不代表授权。自定义插件只使用受信指纹匹配的清单。
+内置注册声明 macOS 与 Windows 的相对目录。Windows 来源可选择以漫游配置目录为基准，未设置 APPDATA 时取用户配置文件目录下的 AppData/Roaming。每个平台的插件包声明一个 `default_dir`。宿主在桌面设置中拼接本机路径，普通状态、概览、列表和诊断不输出展开后的目录。声明和查看设置不探测目录，不代表授权。自定义插件只使用受信指纹匹配的清单。
 
 桌面提交用户看到的完整路径列表、配置摘要及自定义插件指纹。CLI 选择 `agents enable ID --default` 或显式 `--root`。两者都通过原有根目录与信任检查。配置保存已授权的确定路径，后续环境变量变化不会静默改动授权范围。

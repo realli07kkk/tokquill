@@ -12,6 +12,12 @@
 
 建议 ~/.claude/projects，递归覆盖主会话和子目录。参考 [会话存储](https://code.claude.com/docs/en/how-claude-code-works) 和 [缓存语义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。以 requestId 和 message.id 摘要标识尝试和响应，只有明确终态才计入。无终态、缺身份、无法识别的记录保守降级，可能少计。输入、缓存读、缓存创建分别累计。同一身份不同事实拒绝覆盖。未获真实客户端版本证据，公开 API 不保证 JSONL 结构。
 
+## iCode · experimental
+
+`builtin.icode` 参照 iCode-TUI 0.40.0 的轨迹写入器和用量报表。读取各会话的 `trajectory/events.jsonl`，跳过隐藏目录、待删除会话和其他日志。只计 `model.exchange.finished` 的规范化用量，包含子 Agent、辅助调用和已发生用量的失败尝试。按会话和操作去重，无操作号时使用事件号。时点取请求结束时间。用量按 UTC 日归属，含读缓存，与 iCode 按本地日期展示的新增 Token 不同。
+
+输入合计已含缓存，读写两项齐备时才拆出普通输入。输出已含推理。使用响应模型或请求模型、请求耗时及已有工作区指纹的摘要，不读取项目路径或指纹密钥。保留最近 31 个带项目的轮次映射，未匹配时沿用最近工作区。日志缺口、全缺用量和非法记录降低采集覆盖。仅合成验证，未使用个人会话对账。
+
 ## 桌面显示与操作
 
 | 范围 | 合成验证 | 限制 |
@@ -37,6 +43,7 @@
 | --- | --- | --- | --- |
 | Codex | `~/.codex/sessions` | `%USERPROFILE%\.codex\sessions` | `CODEX_HOME` 下的 `sessions` |
 | Claude Code | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | `CLAUDE_CONFIG_DIR` 下的 `projects` |
+| iCode | `~/.chrys/sessions` | `%APPDATA%\chrys\sessions` | `CHRYS_SESSION_ROOT_DIR` 下的 `sessions` |
 | 自定义插件 | 用户主目录下的 `default_dir` | 用户配置文件目录下的 `default_dir` | 由目标平台清单声明 |
 
 主目录由宿主获取。只有进程可见的绝对本地配置根才有效，设置了相对或远程根时请手动选目录。Codex 的 `archived_sessions` 可另行添加。以上为目录解析约定，真实客户端日志兼容性仍按各来源的实验性范围判断。

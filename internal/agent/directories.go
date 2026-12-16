@@ -9,10 +9,12 @@ import (
 	"unicode"
 )
 
-// 路径以用户主目录为基准，声明统一使用 /。仅内置来源可指定配置根环境变量。
+// 默认以用户主目录为基准，声明统一使用 /。仅内置来源可选择 Windows
+// 漫游配置目录或通过环境变量替换第一级目录。
 type Directories struct {
 	Darwin, Windows string
 	BaseEnv         string
+	WindowsRoaming  bool
 }
 
 func ValidDirectory(dir string) bool {
@@ -44,11 +46,22 @@ func (d Directories) relative(goos string) string {
 
 // Resolve 只拼接路径。不存在或无法访问的目录留到用户明确授权时检查。
 func (d Directories) Resolve() string {
-	dir := d.relative(runtime.GOOS)
+	return d.resolve(runtime.GOOS)
+}
+
+func (d Directories) resolve(goos string) string {
+	dir := d.relative(goos)
 	if !ValidDirectory(dir) {
 		return ""
 	}
 	base, _ := os.UserHomeDir()
+	if goos == "windows" && d.WindowsRoaming {
+		if roaming := os.Getenv("APPDATA"); roaming != "" {
+			base = roaming
+		} else {
+			base = filepath.Join(base, "AppData", "Roaming")
+		}
+	}
 	if d.BaseEnv != "" {
 		if override := os.Getenv(d.BaseEnv); override != "" {
 			base = override

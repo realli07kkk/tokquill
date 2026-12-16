@@ -91,7 +91,7 @@ func (p *parser) Restore(v []string, read func(int64) ([]byte, error)) error {
 	}
 	return nil
 }
-func (p *parser) Line(b []byte, pos int64) (*core.Event, string, error) {
+func (p *parser) Line(b []byte, pos int64) (*ingest.Sample, string, error) {
 	var r record
 	if json.Unmarshal(b, &r) != nil {
 		if p.id == "" {
@@ -128,7 +128,7 @@ func (p *parser) Line(b []byte, pos int64) (*core.Event, string, error) {
 	}
 	return nil, "", nil
 }
-func (p *parser) count(r record) (*core.Event, string, error) {
+func (p *parser) count(r record) (*ingest.Sample, string, error) {
 	info := r.Payload.Info
 	cur, ok := info.Total.values()
 	if !ok {
@@ -154,7 +154,7 @@ func (p *parser) count(r record) (*core.Event, string, error) {
 		return nil, "MALFORMED_RECORD", nil
 	}
 	key := core.Key("codex-v1", p.id, strconv.FormatInt(cur[0], 10), strconv.FormatInt(cur[3], 10))
-	ev := &core.Event{Key: key, At: at.UnixMilli(), InputTotal: info.Last.Input, Read: info.Last.Read, Write: info.Last.Write, Output: info.Last.Output}
+	ev := &ingest.Sample{Event: core.Event{Key: key, At: at.UnixMilli(), InputTotal: info.Last.Input, Read: info.Last.Read, Write: info.Last.Write, Output: info.Last.Output}}
 	if ev.Write != nil {
 		ev.Input = core.Ptr(last[0] - last[1] - last[2])
 	}

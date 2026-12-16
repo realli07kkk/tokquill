@@ -3,6 +3,7 @@ package builtin
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -10,14 +11,20 @@ func TestPlatformDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "Roaming"))
 	r := Registry()
 	for _, tc := range []struct{ id, env, base, sub string }{
 		{"builtin.codex", "CODEX_HOME", ".codex", "sessions"},
 		{"builtin.claude-code", "CLAUDE_CONFIG_DIR", ".claude", "projects"},
+		{"builtin.icode", "CHRYS_SESSION_ROOT_DIR", ".chrys", "sessions"},
 	} {
 		t.Setenv(tc.env, "")
 		entry := r.Get(tc.id)
-		if entry.Dirs.Resolve() != filepath.Join(home, tc.base, tc.sub) {
+		want := filepath.Join(home, tc.base, tc.sub)
+		if runtime.GOOS == "windows" && tc.id == "builtin.icode" {
+			want = filepath.Join(home, "Roaming", "chrys", "sessions")
+		}
+		if entry.Dirs.Resolve() != want {
 			t.Fatal("unexpected default", tc.id)
 		}
 		custom := filepath.Join(home, "配置 目录")
