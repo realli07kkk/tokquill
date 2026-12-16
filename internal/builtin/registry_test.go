@@ -39,6 +39,9 @@ func TestPlatformDefaults(t *testing.T) {
 			}
 		}
 	}
+	if r.Get("builtin.zcode").Dirs.Resolve() != filepath.Join(home, ".zcode", "cli", "db") {
+		t.Fatal("unexpected ZCode directory")
+	}
 	if items, err := os.ReadDir(home); err != nil || len(items) != 0 {
 		t.Fatal("resolving defaults wrote to home")
 	}

@@ -18,6 +18,12 @@
 
 输入合计已含缓存，读写两项齐备时才拆出普通输入。输出已含推理。使用响应模型或请求模型、请求耗时及已有工作区指纹的摘要，不读取项目路径或指纹密钥。保留最近 31 个带项目的轮次映射，未匹配时沿用最近工作区。日志缺口、全缺用量和非法记录降低采集覆盖。仅合成验证，未使用个人会话对账。
 
+## ZCode · experimental
+
+`builtin.zcode` 以本地最新公开源码 ZCode 4.2.0（CLI 0.18.4）的模型用量写入器为准。授权含 `db.sqlite` 的目录，只查该文件的 `model_usage` 和关联项目标识。按会话和请求行 ID 去重，取请求开始时间、模型及总耗时。包含报告用量的失败和取消请求，跳过运行中记录。轮次、工具、推理和重试次数字段不重复累计。
+
+输入列为含缓存合计，显式零输入且读写缓存齐备时采用缓存和。用量 JSON 区分未上报和明确为零，缺字段且数据库默认填零时仍为未知。与 ZCode 按任务计算的上下文增量口径不同。支持活动 WAL、关库、原地完成与重放。自定义数据库需手动选择同名文件所在目录，不读取客户端配置或备份。仅合成验证。
+
 ## 桌面显示与操作
 
 | 范围 | 合成验证 | 限制 |
@@ -44,6 +50,7 @@
 | Codex | `~/.codex/sessions` | `%USERPROFILE%\.codex\sessions` | `CODEX_HOME` 下的 `sessions` |
 | Claude Code | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | `CLAUDE_CONFIG_DIR` 下的 `projects` |
 | iCode | `~/.chrys/sessions` | `%APPDATA%\chrys\sessions` | `CHRYS_SESSION_ROOT_DIR` 下的 `sessions` |
+| ZCode | `~/.zcode/cli/db` | `%USERPROFILE%\.zcode\cli\db` | 手动选择含 `db.sqlite` 的目录 |
 | 自定义插件 | 用户主目录下的 `default_dir` | 用户配置文件目录下的 `default_dir` | 由目标平台清单声明 |
 
 主目录由宿主获取。只有进程可见的绝对本地配置根才有效，设置了相对或远程根时请手动选目录。Codex 的 `archived_sessions` 可另行添加。以上为目录解析约定，真实客户端日志兼容性仍按各来源的实验性范围判断。

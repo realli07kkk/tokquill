@@ -5,6 +5,7 @@ import (
 	"github.com/realli07kkk/tokquill/internal/builtin/claude"
 	"github.com/realli07kkk/tokquill/internal/builtin/codex"
 	"github.com/realli07kkk/tokquill/internal/builtin/icode"
+	"github.com/realli07kkk/tokquill/internal/builtin/zcode"
 )
 
 func Registry() agent.Registry {
@@ -18,6 +19,9 @@ func Registry() agent.Registry {
 		}},
 		{Adapter: icode.Adapter(), Name: "iCode", Dirs: agent.Directories{
 			Darwin: ".chrys/sessions", Windows: "chrys/sessions", WindowsRoaming: true, BaseEnv: "CHRYS_SESSION_ROOT_DIR",
+		}},
+		{Adapter: zcode.Adapter{}, Name: "ZCode", Dirs: agent.Directories{
+			Darwin: ".zcode/cli/db", Windows: ".zcode/cli/db",
 		}},
 	} {
 		if e := r.Add(item); e != nil {

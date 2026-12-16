@@ -16,6 +16,7 @@ type Selector func(root *os.Root, path string, dir bool) (bool, error)
 // File 仅在回调期间有效。Path 只供本地筛选，游标仅使用 Source 的摘要。
 type File struct {
 	*os.File
+	Root   *os.Root
 	Path   string
 	Size   int64
 	Source core.Source
@@ -85,9 +86,10 @@ func Walk(ctx context.Context, r core.Root, selectFile Selector, visit func(File
 			return nil
 		}
 		seen[identity] = true
-		e = visit(File{File: f, Path: path, Size: info.Size(),
+		e = visit(File{File: f, Root: root, Path: path, Size: info.Size(),
 			Source: core.Source{Key: core.Key(path), Generation: identity, Role: "usage"}})
-		if e == core.Code("BAD_FORMAT") || e == core.Code("UNSUPPORTED_SOURCE") || e == core.Code("RESOURCE_LIMIT") || e == core.Denied || e == core.Code("AMBIGUOUS_ID") {
+		switch e {
+		case core.Code("BAD_FORMAT"), core.Code("UNSUPPORTED_SOURCE"), core.Code("RESOURCE_LIMIT"), core.Denied, core.Code("AMBIGUOUS_ID"), core.Code("SOURCE_CHANGED"):
 			partial = e
 			return nil
 		}
