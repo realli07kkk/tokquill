@@ -48,6 +48,66 @@ func TestCoverageSurvivesNoop(t *testing.T) {
 		t.Fatal("replay", e)
 	}
 }
+
+func TestRecheckLegacyCoverage(t *testing.T) {
+	const response = `{"type":"assistant","requestId":"r","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m","model":"test","role":"assistant","stop_reason":"end_turn","usage":{"output_tokens":7}}}` + "\n"
+	const call = `{"schema_version":1,"event_type":"model.exchange.finished","session_id":"s","operation_id":"op","occurred_at":"2026-01-01T00:00:00Z","payload":{"request_model":"test","usage":{"normalized":{"adapter_version":1,"output_total":7}}}}` + "\n"
+	for _, tc := range []struct{ name, id, line, previous, want string }{
+		{"identity", "builtin.claude-code", `{"type":"assistant","message":{"usage":{"output_tokens":99}}}` + "\n" + response, "AMBIGUOUS_ID", ""},
+		{"stream", "builtin.claude-code", `{"type":"assistant","message":{"stop_reason":null}}` + "\n" + response, "PARTIAL_USAGE", ""},
+		{"cancelled", "builtin.icode", `{"event_type":"model.exchange.finished","payload":{"outcome":"cancelled"}}` + "\n" + call, "PARTIAL_USAGE", ""},
+		{"gap", "builtin.icode", `{"schema_version":1,"event_type":"trajectory.gap"}` + "\n" + call, "PARTIAL_USAGE", "PARTIAL_USAGE"},
+		{"healthy", "builtin.claude-code", response, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := &Service{Config: config.Store{Work: t.TempDir(), Host: t.TempDir()}, Registry: builtin.Registry(), Now: time.Now}
+			root := t.TempDir()
+			if _, err := s.Do(ctx, Request{Op: "enable", ID: tc.id, Paths: []string{root}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(root, "trajectory"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "trajectory", "events.jsonl"), []byte(tc.line), 0600); err != nil {
+				t.Fatal(err)
+			}
+			rescan := Request{Op: "rescan", ID: tc.id}
+			if _, err := s.Do(ctx, rescan); err != nil && err != core.Partial {
+				t.Fatal(err)
+			}
+			// 沿用真实游标和已归档的事实，模拟上一版留在同一目录的告警。
+			db, err := sql.Open("sqlite", filepath.Join(s.Config.Work, "usage.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err = db.Exec("UPDATE source_checkpoints SET state_version=1"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.previous != "" {
+				if _, err = db.Exec("UPDATE scan_status SET result='partial',issue_code=?", tc.previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 2 {
+				v, err := s.Do(ctx, rescan)
+				if tc.want == "" && err != nil || tc.want != "" && err != core.Partial {
+					t.Fatalf("scan %d: %v", i, err)
+				}
+				r := v.(Report).Results[0]
+				var duplicates int64
+				if i == 0 && tc.previous != "" {
+					duplicates = 1
+				}
+				st := state(t, s)
+				if r.Issue != tc.want || r.Inserted != 0 || r.Duplicates != duplicates || st.Scans[0].Issue != tc.want || (st.Coverage == "complete") != (tc.want == "") {
+					t.Fatalf("scan %d: counts=%+v coverage=%s", i, r.Counts, st.Coverage)
+				}
+			}
+		})
+	}
+}
 func TestUnavailablePreviouslySuccessful(t *testing.T) {
 	s, root := setup(t)
 	if _, e := s.Do(t.Context(), Request{Op: "rescan"}); e != nil {

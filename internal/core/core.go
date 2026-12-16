@@ -62,6 +62,8 @@ type Descriptor struct {
 	Version  string `json:"version"`
 	Identity int    `json:"identity_version"`
 	State    int    `json:"state_version"`
+	// 仅内置来源可声明布局相同的旧游标版本。只更新采集范围，不变更事实身份。
+	CompatibleState int `json:"-"`
 }
 
 func (d Descriptor) Origin() string { o, _, _ := strings.Cut(d.ID, "."); return o }

@@ -57,17 +57,11 @@ func (d *DB) Start(ctx context.Context, a core.Descriptor, root string, replay b
 		if id != a.Identity {
 			return core.Incompatible
 		}
-		if replay {
-			if _, e := t.ExecContext(ctx, "DELETE FROM source_checkpoints WHERE agent_id=? AND root_id=?", a.ID, root); e != nil {
+		if !replay {
+			var low, high int
+			if e := t.QueryRowContext(ctx, `SELECT coalesce(min(state_version),?),coalesce(max(state_version),?)
+FROM source_checkpoints WHERE agent_id=? AND root_id=?`, a.State, a.State, a.ID, root).Scan(&low, &high); e != nil {
 				return e
-			}
-		} else {
-			var mismatch bool
-			if e := t.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM source_checkpoints WHERE agent_id=? AND root_id=? AND state_version<>?)", a.ID, root, a.State).Scan(&mismatch); e != nil {
-				return e
-			}
-			if mismatch {
-				return core.Code("INCOMPATIBLE_STATE")
 			}
 			// 无变化的增量扫描不能证明先前跳过的记录已经修复。
 			var previous string
@@ -78,6 +72,23 @@ func (d *DB) Start(ctx context.Context, a core.Descriptor, root string, replay b
 			switch previous {
 			case "PARTIAL_USAGE", "MALFORMED_RECORD", "UNKNOWN_MODEL", "RESET_BASELINE", "AMBIGUOUS_ID":
 				s.Issue = previous
+			}
+			if low != a.State || high != a.State {
+				if a.Origin() != "builtin" || a.CompatibleState <= 0 || low != high || low != a.CompatibleState || low >= a.State {
+					return core.Code("INCOMPATIBLE_STATE")
+				}
+				// 旧版只留下目录级告警，无法定位到文件。仅有告警的目录需重核一次。
+				if s.Issue != "" {
+					replay = true
+					s.Issue = ""
+				} else if _, e := t.ExecContext(ctx, "UPDATE source_checkpoints SET state_version=? WHERE agent_id=? AND root_id=?", a.State, a.ID, root); e != nil {
+					return e
+				}
+			}
+		}
+		if replay {
+			if _, e := t.ExecContext(ctx, "DELETE FROM source_checkpoints WHERE agent_id=? AND root_id=?", a.ID, root); e != nil {
+				return e
 			}
 		}
 		_, e := t.ExecContext(ctx, `INSERT INTO scan_status(agent_id,root_id,started_ms,result,issue_code) VALUES (?,?,?,'running',nullif(?,''))

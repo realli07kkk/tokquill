@@ -105,3 +105,29 @@ func TestLateBindingAndUpgrade(t *testing.T) {
 		t.Fatal("upgrade lost history")
 	}
 }
+
+func TestUpgradeRejectsUnrelatedVersions(t *testing.T) {
+	d := database(t)
+	s := session(t, d, false)
+	if _, err := s.Commit(batch(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish("partial", "PARTIAL_USAGE"); err != nil {
+		t.Fatal(err)
+	}
+	next := desc
+	next.State, next.CompatibleState = 3, 2
+	if _, err := d.Start(t.Context(), next, s.root, false, nil); err != core.Code("INCOMPATIBLE_STATE") {
+		t.Fatal(err)
+	}
+	next.State, next.CompatibleState = 2, 1
+	if _, err := d.write.Exec("UPDATE source_checkpoints SET state_version=3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Start(t.Context(), next, s.root, false, nil); err != core.Code("INCOMPATIBLE_STATE") {
+		t.Fatal(err)
+	}
+	if query(t, d, "SELECT count(*) FROM source_checkpoints WHERE state_version=3") != 1 {
+		t.Fatal("unexpected cursor reset")
+	}
+}

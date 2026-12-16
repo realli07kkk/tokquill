@@ -2,6 +2,8 @@
 
 只授权会话日志或会话库所在的目录。原始记录只在解析时短暂使用。内置来源默认停用。experimental 表示合成用例通过，尚未与实际客户端完整对账。
 
+Claude Code 和 iCode 的游标从 v1 升到 v2。首次扫描时，无需复核的目录继续使用原位置，带历史记录告警的目录重读一次。保留已确认的事实和归档，真实缺口仍会提示。若回退到只认 v1 的构建，可对相应来源执行“重建进度”。其他来源和外部插件不自动迁移。
+
 ## Codex · experimental
 
 候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [初始协议](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs) 和 [持久化记录类型](https://github.com/openai/codex/blob/4ef836f883c38ba6d39e6920f335ce6452b7de33/codex-rs/history/src/rollout_payload.rs)。按格式筛选，明文 JSONL 和冷存储 rollout-*.jsonl.zst 同名时优先明文。跳过有效会话头之前的旧记录、无 ID 的旧头和未识别的元数据，继续寻找可用记录。world_state 与 Agent 间通信不参与计数。损坏的 JSON、非法计数和继承歧义仍会提示。

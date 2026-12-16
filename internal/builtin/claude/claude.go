@@ -10,7 +10,10 @@ import (
 )
 
 func Adapter() ingest.JSONL {
-	return ingest.JSONL{Info: core.Descriptor{ID: "builtin.claude-code", Version: "0.1.1", Identity: 1, State: 1}, New: func() ingest.Parser { return parser{} }}
+	return ingest.JSONL{
+		Info: core.Descriptor{ID: "builtin.claude-code", Version: "0.1.1", Identity: 1, State: 2, CompatibleState: 1},
+		New:  func() ingest.Parser { return parser{} },
+	}
 }
 
 type parser struct{}
