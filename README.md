@@ -16,3 +16,5 @@ tokquill recent events --limit 20
 `agents enable` 可重复指定 `--root`，每次替换全部目录。`rescan --agent ID --replay` 只重建进度。`plugins inspect DIR` 展示指纹后，在确认可信的前提下使用 `plugins trust DIR --fingerprint SHA256`，再单独授权。`plugins revoke ID` 取消执行并保留历史。
 
 [构建、安装与卸载](docs/build.md) · [内置兼容矩阵](docs/compatibility.md)
+
+[平台验收与已知限制](docs/acceptance.md)
