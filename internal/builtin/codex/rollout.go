@@ -19,7 +19,7 @@ type adapter struct{ ingest.JSONL }
 
 func Adapter() adapter {
 	return adapter{ingest.JSONL{
-		Info: core.Descriptor{ID: "builtin.codex", Version: "0.1.1", Identity: 1, State: 1},
+		Info: core.Descriptor{ID: "builtin.codex", Version: "0.1.2", Identity: 1, State: 2, CompatibleState: 1},
 		New:  func() ingest.Parser { return &parser{} },
 	}}
 }

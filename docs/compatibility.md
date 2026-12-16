@@ -2,13 +2,13 @@
 
 只授权会话日志或会话库所在的目录。原始记录只在解析时短暂使用。内置来源默认停用。experimental 表示合成用例通过，尚未与实际客户端完整对账。
 
-Claude Code 和 iCode 的游标从 v1 升到 v2。首次扫描时，无需复核的目录继续使用原位置，带历史记录告警的目录重读一次。保留已确认的事实和归档，真实缺口仍会提示。若回退到只认 v1 的构建，可对相应来源执行“重建进度”。其他来源和外部插件不自动迁移。
+Codex、Claude Code 和 iCode 的明文游标从 v1 升到 v2。首次扫描时，无需复核的目录继续使用原位置，带历史记录告警的目录重读一次。保留已确认的事实和归档，真实缺口仍会提示。若回退到只认 v1 的构建，可对相应来源执行“重建进度”。其他来源和外部插件不自动迁移。
 
 ## Codex · experimental
 
-候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [初始协议](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs) 和 [持久化记录类型](https://github.com/openai/codex/blob/4ef836f883c38ba6d39e6920f335ce6452b7de33/codex-rs/history/src/rollout_payload.rs)。按格式筛选，明文 JSONL 和冷存储 rollout-*.jsonl.zst 同名时优先明文。跳过有效会话头之前的旧记录、无 ID 的旧头和未识别的元数据，继续寻找可用记录。world_state 与 Agent 间通信不参与计数。损坏的 JSON、非法计数和继承歧义仍会提示。
+候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [初始协议](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs) 和 [持久化记录类型](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/history/src/rollout_payload.rs)。按格式筛选，明文 JSONL 和冷存储 `rollout-*.jsonl.zst` 同名时优先明文。跳过有效会话头之前的旧记录、无 ID 的旧头和未识别的元数据，继续寻找可用记录。world_state 与 Agent 间通信不参与计数。损坏的 JSON、非法计数和继承歧义仍会提示。
 
-按 session_meta.id 摘要和累计输入、输出序列去重。首次须累计与最近值相符，以后逐项验证差量与最近值。忽略重复、推理子项和上下文长度。缺写缓存时普通输入和缓存写为未知。turn_context 变更只影响后续增量。模型通过已提交元数据偏移恢复。无法证明继承范围的分叉会话暂不计入。回退、缺口只重建基线并降级。未验证 Windows 和 macOS 的真实会话。
+本地持久化线程优先读取 `token_usage_record.usage`（位于 payload 内），以线程和响应 ID 去重。从首条本线程响应开始不再累加 `event_msg.token_count`，跨扫描保留选择。带继承边界的线程从头只接受本线程响应。此前的累计快照按 session_meta.id 和累计输入、输出去重，逐项验证差量与最近用量。回退或缺口会重建基线并提示。推理不重复计，缺写缓存时普通输入和缓存写为未知。已核对开源 app-server 本地存储路径，未对账个人桌面会话或云端线程。
 
 ## Claude Code · experimental
 

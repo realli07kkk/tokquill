@@ -70,6 +70,9 @@ func TestSkipUnrelatedRecords(t *testing.T) {
 	if v, code, err := resumed.Line([]byte(`{"type":"other","payload":[1]}`), 0); err != nil || v != nil || code != "SKIPPED_METADATA" {
 		t.Fatal("unrelated record", code, err)
 	}
+	if v, code, err := resumed.Line([]byte(`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":100}}}}`), 0); err != nil || v != nil || code != "SKIPPED_METADATA" {
+		t.Fatal("legacy totals", code, err)
+	}
 	if v, code, err := resumed.Line(count(2, 1), 0); err != nil || v == nil || code != "" || *v.Output != 2 {
 		t.Fatal("metadata interrupted the next increment", code, err)
 	}

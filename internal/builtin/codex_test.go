@@ -13,6 +13,49 @@ const rollout = `{"type":"session_meta","payload":{"id":"SYNTHETIC_PRIVATE_threa
 {"type":"event_msg","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":2,"output_tokens":2},"last_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":2,"output_tokens":2}}}}
 `
 
+const usageRecord = `{"timestamp":"2026-01-01T00:00:01Z","ordinal":7,"type":"token_usage_record","payload":{"thread_id":"SYNTHETIC_PRIVATE_thread","session_id":"root","turn_id":"turn","root_turn_id":"root-turn","response_id":"SYNTHETIC_PRIVATE_response","model":"served","usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":2,"output_tokens":2,"reasoning_output_tokens":1,"total_tokens":12},"turn_token_usage":{"input_tokens":300},"thread_token_usage":{"input_tokens":500}}}
+`
+
+func TestCodexResponseAndSnapshot(t *testing.T) {
+	f := newFixture(t, "codex")
+	header, snapshot, _ := strings.Cut(rollout, `{"type":"event_msg"`)
+	snapshot = `{"type":"event_msg"` + snapshot
+	const name = "day/rollout-desktop.jsonl"
+	f.write(name, []byte(header+usageRecord))
+	if c := f.scan(false, nil); c.Inserted != 1 || c.Issue != "" {
+		t.Fatal("response without a snapshot", c)
+	}
+	// 计数事件可以晚于响应记录落盘。重启后也只采集一次。
+	f.write(name, []byte(header+usageRecord+snapshot))
+	if c := f.scan(false, nil); c.Inserted+c.Duplicates != 0 || c.Issue != "" {
+		t.Fatal("counted both representations", c)
+	}
+	next := strings.NewReplacer("PRIVATE_response", "PRIVATE_retry", `"model":"served",`, "", "00:00:01", "00:00:02").Replace(usageRecord)
+	data := header + usageRecord + snapshot + next + snapshot
+	f.write(name, []byte(data))
+	if c := f.scan(false, nil); c.Inserted != 1 || c.Issue != "" {
+		t.Fatal("retry with identical counters", c)
+	}
+	if c := f.scan(true, nil); c.Inserted != 0 || c.Duplicates != 2 || c.Issue != "" {
+		t.Fatal(c)
+	}
+	rows := f.rows()
+	if len(rows) != 2 || *rows[0].Model != "gpt-test" || *rows[1].Model != "served" || *rows[1].Input != 5 || *rows[1].Total != 12 || *rows[0].Total != 12 {
+		t.Fatal("model fallback or response totals")
+	}
+	f.assertPrivate()
+}
+
+func TestCodexInheritedRecords(t *testing.T) {
+	f := newFixture(t, "codex")
+	parent := strings.Replace(usageRecord, "PRIVATE_thread", "PRIVATE_parent", 1)
+	header := strings.Replace(rollout, `"cwd":`, `"forked_from_id":"parent","forked_from_ordinal_exclusive":4,"cwd":`, 1)
+	f.write("rollout-child.jsonl.zst", frames(t, header+parent+usageRecord))
+	if c := f.scan(false, nil); c.Inserted != 1 || c.Skipped != 1 || c.Issue != "" || *f.rows()[0].Model != "served" {
+		t.Fatal("inherited snapshot or foreign response", c)
+	}
+}
+
 func TestCodexMixedGenerations(t *testing.T) {
 	f := newFixture(t, "codex")
 	const name = "year/month/day/rollout-test.jsonl"

@@ -108,6 +108,31 @@ func TestRecheckLegacyCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexRetryBeforeFirstCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	s := &Service{Config: config.Store{Work: t.TempDir(), Host: t.TempDir()}, Registry: builtin.Registry(), Now: time.Now}
+	root := t.TempDir()
+	const id = "builtin.codex"
+	if _, err := s.Do(ctx, Request{Op: "enable", ID: id, Paths: []string{root}}); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(root, "rollout-child.jsonl")
+	write := func(line string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(line+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}`)
+	if _, err := s.Do(ctx, Request{Op: "rescan"}); err != core.Partial || state(t, s).Scans[0].Result != "failed" {
+		t.Fatal("missing inheritance boundary", err)
+	}
+	write(`{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent","forked_from_ordinal_exclusive":3}}`)
+	if _, err := s.Do(ctx, Request{Op: "rescan"}); err != nil || state(t, s).Coverage != "complete" {
+		t.Fatal("resolved fork retained a fatal error", err)
+	}
+}
 func TestUnavailablePreviouslySuccessful(t *testing.T) {
 	s, root := setup(t)
 	if _, e := s.Do(t.Context(), Request{Op: "rescan"}); e != nil {

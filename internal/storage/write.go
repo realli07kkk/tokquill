@@ -65,7 +65,8 @@ FROM source_checkpoints WHERE agent_id=? AND root_id=?`, a.State, a.State, a.ID,
 			}
 			// 无变化的增量扫描不能证明先前跳过的记录已经修复。
 			var previous string
-			e := t.QueryRowContext(ctx, "SELECT coalesce(issue_code,'') FROM scan_status WHERE agent_id=? AND root_id=?", a.ID, root).Scan(&previous)
+			// 失败时未确认出错行，下次会原位重试。同名的批次诊断才需跨扫描保留。
+			e := t.QueryRowContext(ctx, "SELECT coalesce(issue_code,'') FROM scan_status WHERE agent_id=? AND root_id=? AND result<>'failed'", a.ID, root).Scan(&previous)
 			if e != nil && e != sql.ErrNoRows {
 				return e
 			}
