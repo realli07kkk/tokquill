@@ -21,3 +21,10 @@ test('UTC 跨年与缺失日期', () => {
   assert.equal(days.length, 7)
   assert.equal(days[5].bucket, undefined)
 })
+
+import { windowRows, rowHeight } from '../src/data.ts'
+test('明细只渲染可视行并覆盖末行', () => {
+  assert.deepEqual(windowRows(50, 0, rowHeight * 10), { start: 0, end: 20 })
+  assert.deepEqual(windowRows(50, rowHeight * 40, rowHeight * 10), { start: 35, end: 50 })
+  assert.deepEqual(windowRows(2, rowHeight * 40, rowHeight * 10), { start: 0, end: 2 })
+})

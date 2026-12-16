@@ -37,6 +37,7 @@ import {
   type Bucket,
 } from './data'
 import Manage from './Manage.vue'
+import HistoryTable from './HistoryTable.vue'
 import './style.css'
 
 const props = defineProps<{ api: Backend }>()
@@ -89,15 +90,6 @@ const metrics = [
   { id: 'cache_read', title: '缓存读取', icon: Layers3 },
   { id: 'cache_write', title: '缓存写入', icon: Database },
 ]
-const columns: Record<string, string> = {
-  input: '普通输入',
-  cache_read: '缓存读',
-  cache_write: '缓存写',
-  input_total: '输入合计',
-  output: '输出',
-  total: '总量',
-  latency_ms: '时延 ms',
-}
 const trendStart = computed(() => (span.value === 1 ? day(-6, end.value) : start.value))
 const bars = computed(() => series(daily.value?.groups ?? [], trendStart.value, end.value))
 const peak = computed(() =>
@@ -516,29 +508,13 @@ onUnmounted(() => {
                 返回总览
               </button>
             </div>
-            <div class="tablewrap" :key="cursor">
-              <table v-if="recent?.rows.length" class="history">
-                <thead>
-                  <tr>
-                    <th>时间 · UTC</th>
-                    <th>Agent</th>
-                    <th>项目</th>
-                    <th>模型</th>
-                    <th v-for="v in columns" :key="v">{{ v }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(row, i) in recent.rows" :key="i">
-                    <td>{{ time(row.at_ms) }}</td>
-                    <td>{{ label(row.agent_id, 'agent') }}</td>
-                    <td>{{ project(row.project_key) }}</td>
-                    <td class="truncate" :title="row.model ?? ''">{{ row.model ?? '—' }}</td>
-                    <td v-for="(_, k) in columns" :key="k">{{ number(row[k]) }}</td>
-                  </tr>
-                </tbody>
-              </table>
-              <div v-else class="blank">{{ loading ? '读取中…' : '所选范围没有留存明细' }}</div>
-            </div>
+            <HistoryTable
+              v-if="recent?.rows.length"
+              :key="cursor"
+              :rows="recent.rows"
+              :agents="status?.agents ?? []"
+            />
+            <div v-else class="blank">{{ loading ? '读取中…' : '所选范围没有留存明细' }}</div>
             <div class="pagination">
               <button @click="back" :disabled="!previous.length || loading">上一页</button>第
               {{ previous.length + 1 }} 页<button

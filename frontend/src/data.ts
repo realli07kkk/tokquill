@@ -91,3 +91,13 @@ export function series(rows: Bucket[], start: string, end: string) {
     return { date, bucket: index.get(date) }
   })
 }
+
+export const rowHeight = 42
+export function windowRows(count: number, top: number, height: number) {
+  const overscan = 5
+  const start = Math.max(
+    0,
+    Math.min(count - Math.ceil(height / rowHeight), Math.floor(top / rowHeight)) - overscan,
+  )
+  return { start, end: Math.min(count, start + Math.ceil(height / rowHeight) + 2 * overscan) }
+}
