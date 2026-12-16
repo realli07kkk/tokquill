@@ -26,6 +26,7 @@ if (options.has('plugin')) {
 }
 const source = options.has('long') ? '/example/' + 'sample-project/'.repeat(15) : '/example/source'
 let interval = '30'
+let stop: (() => void) | undefined
 const row = (key: string, n: number) => {
   const metric = (sum: number): Metric => ({
     sum: String(sum),
@@ -134,7 +135,16 @@ const api = {
           fingerprint: '1234567890abcdef'.repeat(4),
         }
       case 'rescan':
+        if (options.has('slow')) {
+          await new Promise<void>((resolve) => { stop = resolve })
+          throw { code: 'CANCELLED' }
+        }
         return { results: [] }
+      case 'progress':
+        return '8'
+      case 'cancel':
+        stop?.()
+        return {}
     }
   },
 } as Backend

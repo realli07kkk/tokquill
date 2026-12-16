@@ -61,6 +61,7 @@ const status = ref<Status>(),
 const committed = ref('0')
 const loading = ref(true),
   scanning = ref(false),
+  showScan = ref(false),
   warning = ref(''),
   notice = ref('')
 const group = ref('agent'),
@@ -97,7 +98,9 @@ const firstRun = computed(
     !active.value.length &&
     !daily.value?.groups.length &&
     !status.value?.scans.length &&
-    !filters.value.agent && !filters.value.project && !filters.value.model,
+    !filters.value.agent &&
+    !filters.value.project &&
+    !filters.value.model,
 )
 const queryError = ref('')
 const errorText = (err: unknown) => {
@@ -195,6 +198,9 @@ async function scan(id = '', replay = false, auto = false) {
     return
   }
   scanning.value = true
+  // 后台空扫通常很快，避免每隔几秒替换工具栏按钮和移走告警。
+  showScan.value = !auto
+  const delay = auto ? window.setTimeout(() => (showScan.value = true), 180) : undefined
   committed.value = '0'
   const poll = window.setInterval(async () => {
     try {
@@ -216,6 +222,8 @@ async function scan(id = '', replay = false, auto = false) {
     else warning.value = errorText(e)
   } finally {
     clearInterval(poll)
+    clearTimeout(delay)
+    showScan.value = false
     scanning.value = false
     await refresh()
     if (scanPending) {
@@ -351,7 +359,7 @@ onUnmounted(() => {
             <ChevronDown />
           </label>
         </template>
-        <button v-if="scanning" class="action" @click="cancelScan">
+        <button v-if="showScan" class="action" @click="cancelScan">
           <Square />停止扫描
         </button>
         <button
@@ -374,7 +382,7 @@ onUnmounted(() => {
         <button v-if="!warning" class="link" @click="refresh">重试</button>
         <button v-else class="icon" aria-label="关闭提示" @click="warning = ''"><X /></button>
       </div>
-      <div v-else-if="status?.coverage === 'partial' && !scanning" class="alert" role="status">
+      <div v-else-if="status?.coverage === 'partial'" class="alert" role="status">
         <AlertTriangle />部分来源尚未完成扫描，统计可能不完整
         <button v-if="page !== 1" class="link" @click="page = 1">查看来源</button>
       </div>
@@ -398,8 +406,10 @@ onUnmounted(() => {
           <div v-if="firstRun" class="welcome">
             <Feather aria-hidden="true" />
             <h2>添加第一个 Agent</h2>
-            <p>选择 Codex 或 Claude Code 的会话目录，也可以导入本地插件。<br />
-              仅保存用量和必要的元数据，原始日志留在原处。</p>
+            <p>
+              选择 Codex 或 Claude Code 的会话目录，也可以导入本地插件。<br />
+              仅保存用量和必要的元数据，原始日志留在原处。
+            </p>
             <button class="primary" @click="page = 1">配置来源 <ChevronRight /></button>
           </div>
           <div v-else-if="loading" class="blank" role="status">正在读取用量…</div>
@@ -460,7 +470,7 @@ onUnmounted(() => {
       </section>
       <div class="statusbar">
         <span role="status">
-          <template v-if="scanning">
+          <template v-if="showScan">
             <RefreshCw class="spin" />扫描中，已新增 {{ number(committed) }} 条
           </template>
           <template v-else-if="notice">{{ notice }}</template>

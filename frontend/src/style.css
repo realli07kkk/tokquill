@@ -8,6 +8,7 @@ body {
   font: var(--body)/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI Variable', 'Segoe UI',
     'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
   cursor: default;
   -webkit-user-select: none;
   user-select: none;
@@ -16,7 +17,6 @@ body {
   --gutter: clamp(20px, 2.4vw, 36px);
   --bar-height: 60px;
   --status-height: 32px;
-  --default-contextmenu: auto;
   display: grid;
   grid-template-columns: clamp(158px, 15vw, 210px) minmax(0, 1fr);
   height: 100vh;
@@ -306,6 +306,7 @@ header h1 + .action {
 }
 .chips button:hover {
   background: var(--highlight);
+  color: var(--text);
 }
 .content {
   flex: 1;

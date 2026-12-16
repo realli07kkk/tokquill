@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { day, note, number, ratio, scale, series, value, type Bucket } from './data'
 
 const props = defineProps<{ rows: Bucket[]; start: string; end: string; today: boolean }>()
@@ -12,7 +12,16 @@ const labelStep = computed(() => {
   return count <= 7 ? 1 : Math.min(6, Math.ceil((count - 1) / 6))
 })
 const chart = ref<HTMLElement>()
-const focusIndex = ref(0)
+const track = ref<HTMLElement>()
+// 超宽日期范围从最近一天开始，仅在创建滚动区域时定位，不干扰后续查看。
+const focusIndex = ref(Math.max(0, bars.value.length - 1))
+watch(
+  track,
+  (el) => {
+    if (el) el.scrollLeft = el.scrollWidth
+  },
+  { flush: 'post' },
+)
 const hover = ref<number>()
 const offset = ref(0)
 const alignLeft = ref(false)
@@ -24,18 +33,37 @@ const totals = [
 ]
 function describe(date: string, b?: Bucket) {
   if (!b) return date + ' 无事件'
-  return date + ' ' + totals.map(({ key, label }) =>
-    label + ' ' + number(value(b, key)) + ' ' + note(b, key),
-  ).join('，')
+  const values = totals.map(({ key, label }) =>
+    [label, number(value(b, key)), note(b, key)].filter(Boolean).join(' '),
+  )
+  return date + ' ' + values.join('，')
 }
 function inspect(event: Event, index: number) {
   const slot = event.currentTarget as HTMLElement
   if (event.type === 'focus') focusIndex.value = index
+  positionTip(slot)
+  hover.value = index
+}
+function positionTip(slot: HTMLElement) {
   const rect = slot.getBoundingClientRect()
   const bounds = chart.value!.getBoundingClientRect()
   offset.value = rect.left + rect.width / 2 - bounds.left
   alignLeft.value = offset.value > bounds.width / 2
-  hover.value = index
+}
+function clearPointer() {
+  // 键盘切到边缘柱时也会触发滚动，详情跟随焦点保留。
+  const viewport = track.value
+  const focused = viewport?.querySelector<HTMLElement>('.slot:focus-visible')
+  if (viewport && focused && hover.value !== undefined) {
+    const rect = focused.getBoundingClientRect()
+    const bounds = viewport.getBoundingClientRect()
+    if (rect.right > bounds.left && rect.left < bounds.right) {
+      positionTip(focused)
+      hover.value = focusIndex.value
+      return
+    }
+  }
+  hover.value = undefined
 }
 function move(event: KeyboardEvent, index: number) {
   const last = bars.value.length - 1
@@ -71,7 +99,13 @@ function move(event: KeyboardEvent, index: number) {
       <div class="axis" aria-hidden="true">
         <span v-for="tick in axis.ticks" :key="tick.exact" :title="tick.exact">{{ tick.label }}</span>
       </div>
-      <div class="track" :style="{ '--plot-width': bars.length * 11 + 'px' }" @mouseleave="hover = undefined" @scroll.passive="hover = undefined">
+      <div
+        ref="track"
+        class="track"
+        :style="{ '--plot-width': bars.length * 11 + 'px' }"
+        @mouseleave="clearPointer"
+        @scroll.passive="clearPointer"
+      >
         <div class="grid" aria-hidden="true">
           <i v-for="n in 5" :key="n"></i>
         </div>
@@ -113,7 +147,13 @@ function move(event: KeyboardEvent, index: number) {
         </div>
       </div>
     </div>
-    <div v-if="detail" class="tip" :class="{ left: alignLeft }" aria-hidden="true" :style="{ '--x': offset + 'px' }">
+    <div
+      v-if="detail"
+      class="tip"
+      :class="{ left: alignLeft }"
+      aria-hidden="true"
+      :style="{ '--x': offset + 'px' }"
+    >
       <strong>{{ detail.date }} UTC</strong>
       <template v-if="detail.bucket">
         <div v-for="m in totals" :key="m.key">
@@ -211,6 +251,7 @@ function move(event: KeyboardEvent, index: number) {
   padding-inline: 16px;
 }
 .slot {
+  scroll-margin-inline: 20px;
   flex: 1;
   display: flex;
   justify-content: center;
