@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ChevronRight } from '@lucide/vue'
-import { number, note, ratio, value, type Bucket, type Summary } from './data'
+import { composition, number, note, ratio, value, type Bucket, type Summary } from './data'
 import Segments from './Segments.vue'
 import UsageChart from './UsageChart.vue'
 
@@ -26,7 +26,19 @@ const metrics = [
   { key: 'cache_read', title: '缓存读取' },
   { key: 'cache_write', title: '缓存写入' },
   { key: 'output', title: '输出' },
-]
+] as const
+const parts = computed(() => composition(props.summary))
+const compositionLabel = computed(() => {
+  if (!parts.value) {
+    if (props.summary.event_count === '0') return '无事件'
+    return value(props.summary) === '0' && !note(props.summary)
+      ? '总量为零，无占比'
+      : '数据不完整，暂不显示构成占比'
+  }
+  return metrics.map(({ key, title }) =>
+    title + ' ' + ratio(value(props.summary, key), value(props.summary)).toFixed(1) + '%',
+  ).join('，')
+})
 const groups = computed(() =>
   [...props.summary.groups].sort((a, b) =>
     Number(BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')),
@@ -48,16 +60,33 @@ function drill(event: MouseEvent, bucket: Bucket) {
         <span>{{ number(summary.event_count) }} 次请求</span>
       </div>
       <div class="summary-main">
-        <strong class="figure selectable" :class="{ long: total.length > 16 }">{{ total }}</strong>
+        <strong class="figure selectable" :class="{ long: total.length > 16, muted: value(summary) == null }">
+          {{ total }}
+        </strong>
         <span v-if="note(summary)" class="quality">{{ note(summary) }}</span>
         <div class="input-total">
           输入合计 <strong class="selectable">{{ number(value(summary, 'input_total')) }}</strong>
           <span v-if="note(summary, 'input_total')" class="quality">{{ note(summary, 'input_total') }}</span>
         </div>
       </div>
+      <div
+        class="composition"
+        role="img"
+        :aria-label="'Token 构成，' + compositionLabel"
+        :title="compositionLabel"
+      >
+        <template v-if="parts">
+          <i
+            v-for="m in metrics"
+            :key="m.key"
+            :class="m.key"
+            :style="{ flexGrow: parts[m.key] }"
+          ></i>
+        </template>
+      </div>
       <dl>
         <div v-for="m in metrics" :key="m.key">
-          <dt>{{ m.title }}</dt>
+          <dt><i :class="parts ? m.key : undefined"></i>{{ m.title }}</dt>
           <dd class="selectable">
             {{ number(value(summary, m.key)) }}
             <span v-if="note(summary, m.key)" class="quality">{{ note(summary, m.key) }}</span>
@@ -115,7 +144,7 @@ function drill(event: MouseEvent, bucket: Bucket) {
                 <div class="share">
                   <span><i :style="{ width: ratio(value(b), value(summary)) + '%' }"></i></span>
                   {{
-                    value(b) == null || !Number(value(summary))
+                    value(b) == null || value(summary) == null || value(summary) === '0'
                       ? '—'
                       : ratio(value(b), value(summary)).toFixed(1) + '%'
                   }}
@@ -190,11 +219,50 @@ function drill(event: MouseEvent, bucket: Bucket) {
   color: var(--amber);
   font-weight: 400;
 }
+.input-total .quality, dd .quality {
+  display: inline;
+  margin-left: 4px;
+}
+.composition {
+  display: flex;
+  margin: var(--space) 0 12px;
+  height: 8px;
+  background: var(--well);
+  border-radius: var(--pill);
+  overflow: hidden;
+}
+.composition i {
+  flex-basis: 0;
+  transition: flex-grow 240ms var(--ease-apple);
+}
 dl {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin: var(--space) 0 0;
+  margin: 0;
+}
+dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+dt i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--quiet);
+}
+.input {
+  background: var(--input-bar);
+}
+.cache_read {
+  background: var(--read-bar);
+}
+.cache_write {
+  background: var(--write-bar);
+}
+.output {
+  background: var(--focus);
 }
 dd {
   margin: 2px 0 0;
@@ -294,13 +362,15 @@ td svg {
 .footnote {
   margin: 10px 4px 0;
 }
-@media (max-height: 690px) {
+@media (max-height: 740px) {
   .summary-main { margin-top: 0; }
+  .composition { margin-block: 8px; }
+  .footnote { margin-top: 6px; }
   .figure:not(.long) { font-size: 2.75rem; }
   dd { font-size: var(--label); }
   .distribution-card { padding-block: 10px 4px; }
   .distribution { padding-bottom: 3px; }
-  td { padding-block: 2px; }
+  td { padding-block: 2px; line-height: 1.25; }
   th { height: 26px; }
 }
 @media (max-width: 760px) {

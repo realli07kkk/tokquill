@@ -13,6 +13,7 @@ const agents = ['Codex', 'Claude Code'].map((name, i) => ({
   enabled: !empty && !options.has('retry'),
   authorized: !empty,
   trusted: true,
+  issue: '',
   roots: empty ? '0' : '1',
   version: '0.1.0',
 }))
@@ -22,6 +23,7 @@ if (options.has('plugin')) {
     agent_id: 'custom.example.toy',
     name: '示例插件',
     origin: 'custom',
+    authorized: !empty && !options.has('pending'),
   })
 }
 const source = options.has('long') ? '/example/' + 'sample-project/'.repeat(15) : '/example/source'
@@ -41,23 +43,24 @@ let interval = '30'
 const scanned = new Set<string>()
 let stop: (() => void) | undefined
 const row = (key: string, n: number) => {
-  const metric = (sum: number): Metric => ({
-    sum: String(sum),
-    known: String(n * 14),
-    quality: 'Complete',
+  const missing: Metric = { sum: null, known: '0', quality: 'Unknown' }
+  const metric = (sum: number, incomplete = false): Metric => !n ? missing : ({
+    sum: options.has('zero') ? '0' : String(sum),
+    known: String(n * (incomplete ? 12 : 14)),
+    quality: incomplete ? 'Partial' : 'Complete',
   })
+  const outputOnly = options.has('output-only')
+  const explicit = outputOnly || options.has('no-parts')
   return {
     key,
     event_count: String(n * 14),
     metrics: {
-      input: partial ? { sum: null, known: '0', quality: 'Unknown' } : metric(8000 * n),
-      input_total: metric(64020 * n),
+      input: partial || explicit ? missing : metric(8000 * n),
+      input_total: outputOnly ? missing : metric(64020 * n, partial),
       output: metric(19530 * n),
-      total: partial
-        ? { sum: String(83550 * n), known: String(n * 12), quality: 'Partial' }
-        : metric(83550 * n),
-      cache_read: metric(52820 * n),
-      cache_write: metric(3200 * n),
+      total: outputOnly ? missing : metric(83550 * n, partial),
+      cache_read: outputOnly ? missing : metric(52820 * n),
+      cache_write: explicit ? missing : metric(3200 * n),
     },
   }
 }

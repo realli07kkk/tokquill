@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { day, note, number, ratio, scale, series, value, type Bucket } from './data'
 
 const props = defineProps<{ rows: Bucket[]; start: string; end: string; today: boolean }>()
 const bars = computed(() => series(props.rows, props.start, props.end))
 const axis = computed(() => scale(props.rows))
+const ticks = computed(() => axis.value.ticks.filter((_, i) => i % 2 === 0))
 const sparse = computed(() => day(89, props.start) < props.end)
 const partial = computed(() => props.rows.some((b) => b.metrics.total.quality === 'Partial'))
 const labelStep = computed(() => {
@@ -15,6 +16,7 @@ const chart = ref<HTMLElement>()
 const track = ref<HTMLElement>()
 // 超宽日期范围从最近一天开始，仅在创建滚动区域时定位，不干扰后续查看。
 const focusIndex = ref(Math.max(0, bars.value.length - 1))
+const tabStop = computed(() => Math.min(focusIndex.value, bars.value.length - 1))
 watch(
   track,
   (el) => {
@@ -59,12 +61,15 @@ function clearPointer() {
     const bounds = viewport.getBoundingClientRect()
     if (rect.right > bounds.left && rect.left < bounds.right) {
       positionTip(focused)
-      hover.value = focusIndex.value
+      hover.value = tabStop.value
       return
     }
   }
   hover.value = undefined
 }
+const resize = new ResizeObserver(clearPointer)
+onMounted(() => resize.observe(chart.value!))
+onUnmounted(() => resize.disconnect())
 function move(event: KeyboardEvent, index: number) {
   const last = bars.value.length - 1
   const keys: Record<string, number> = {
@@ -78,7 +83,8 @@ function move(event: KeyboardEvent, index: number) {
     const slot = event.currentTarget as HTMLElement
     const target = slot.parentElement!.children[keys[event.key]] as HTMLElement
     target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    target.focus({ preventScroll: true })
+    if (target === slot) inspect(event, index)
+    else target.focus({ preventScroll: true })
   } else return
   event.preventDefault()
 }
@@ -97,7 +103,7 @@ function move(event: KeyboardEvent, index: number) {
     <div v-if="!rows.length" class="blank">所选日期内没有事件</div>
     <div v-else class="plot">
       <div class="axis" aria-hidden="true">
-        <span v-for="tick in axis.ticks" :key="tick.exact" :title="tick.exact">{{ tick.label }}</span>
+        <span v-for="tick in ticks" :key="tick.exact" :title="tick.exact">{{ tick.label }}</span>
       </div>
       <div
         ref="track"
@@ -107,21 +113,23 @@ function move(event: KeyboardEvent, index: number) {
         @scroll.passive="clearPointer"
       >
         <div class="grid" aria-hidden="true">
-          <i v-for="n in 5" :key="n"></i>
+          <i v-for="tick in ticks" :key="tick.exact"></i>
         </div>
         <div
           class="bars"
-          v-memo="[bars, axis, focusIndex]"
+          :class="{ inspecting: detail }"
           role="group"
           aria-label="每日用量，左右方向键切换日期"
         >
           <div
             v-for="({ date, bucket }, i) in bars"
             :key="date"
+            v-memo="[bucket, axis, bars.length, i === tabStop, i === hover]"
             class="slot"
+            :class="{ selected: i === hover }"
             role="img"
             :aria-label="describe(date, bucket)"
-            :tabindex="i === Math.min(focusIndex, bars.length - 1) ? 0 : -1"
+            :tabindex="i === tabStop ? 0 : -1"
             @mouseenter="inspect($event, i)"
             @focus="inspect($event, i)"
             @blur="hover = undefined"
@@ -133,11 +141,18 @@ function move(event: KeyboardEvent, index: number) {
               :class="{ partial: bucket?.metrics.total.quality === 'Partial', zero: value(bucket) === '0' }"
               :style="{ height: ratio(value(bucket), axis.ceiling) + '%' }"
             >
-              <div
-                v-if="bucket?.metrics.total.quality === 'Complete'"
-                class="outgoing"
-                :style="{ height: ratio(value(bucket, 'output'), value(bucket)) + '%' }"
-              ></div>
+              <template v-if="bucket?.metrics.total.quality === 'Complete'">
+                <i
+                  v-if="value(bucket, 'output') !== '0'"
+                  class="outgoing"
+                  :style="{ flexGrow: value(bucket, 'output') ?? 0 }"
+                ></i>
+                <i
+                  v-if="value(bucket, 'input_total') !== '0'"
+                  class="incoming"
+                  :style="{ flexGrow: value(bucket, 'input_total') ?? 0 }"
+                ></i>
+              </template>
             </div>
             <span v-else-if="bucket" class="unknown">—</span>
             <span v-if="(bars.length - 1 - i) % labelStep === 0" class="date">
@@ -192,27 +207,27 @@ function move(event: KeyboardEvent, index: number) {
   gap: 6px;
 }
 .legend i {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
 }
-.incoming, .bar {
-  background: var(--input-bar);
+.incoming {
+  background: linear-gradient(var(--input-light), var(--input-bar));
 }
 .outgoing {
-  background: var(--accent);
+  background: linear-gradient(var(--output-light), var(--focus));
 }
 .partial {
-  background: var(--hover);
-  border: 1px dashed var(--accent);
+  background: repeating-linear-gradient(135deg, var(--highlight) 0 3px, var(--input-bar) 3px 5px);
+  box-shadow: inset 0 0 0 1px var(--highlight);
 }
 .plot {
   display: flex;
   flex: 1;
-  min-height: clamp(126px, calc(36vh - 95px), 320px);
+  min-height: clamp(120px, calc(36vh - 102px), 320px);
   margin-top: 8px;
   font-size: var(--caption);
-  color: var(--muted);
+  color: var(--tertiary);
 }
 .blank {
   flex: 1;
@@ -241,14 +256,11 @@ function move(event: KeyboardEvent, index: number) {
   min-width: var(--plot-width);
 }
 .grid i {
-  border-top: 1px dashed var(--line);
-}
-.grid i:last-child {
-  border-top-style: solid;
+  border-top: 1px solid var(--rule);
 }
 .bars {
   display: flex;
-  padding-inline: 16px;
+  padding-inline: 20px;
 }
 .slot {
   scroll-margin-inline: 20px;
@@ -259,43 +271,86 @@ function move(event: KeyboardEvent, index: number) {
   position: relative;
   min-width: 0;
 }
-.slot:hover, .slot:focus-visible {
-  background: var(--hover);
+.slot.selected::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: var(--quiet);
+}
+.inspecting .slot:not(.selected) .bar {
+  opacity: 0.35;
+}
+.selected .date, .selected .unknown {
+  color: var(--accent);
+  font-weight: 600;
 }
 .slot:focus-visible {
-  outline-offset: -1px;
+  outline-offset: -2px;
+  outline-width: 1px;
+  border-radius: var(--radius);
 }
 .bar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: min(1.5px, 8%);
   width: 56%;
-  max-width: 38px;
+  max-width: 46px;
   min-height: 2px;
-  border-radius: 3px 3px 0 0;
+  border-radius: 5px 5px 1px 1px;
   overflow: hidden;
+  transform-origin: bottom;
+  animation: grow 260ms var(--ease-apple);
+  transition: height 240ms var(--ease-apple), opacity 150ms ease, transform 200ms var(--ease-apple);
 }
-.zero {
-  background: var(--accent);
-  height: 2px;
+.bar i {
+  flex-basis: 0;
+  border-radius: 1px;
+  transition: flex-grow 240ms var(--ease-apple);
+}
+@keyframes grow {
+  from { transform: scaleY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .selected .bar {
+    transform: scaleX(1.08);
+  }
+}
+.zero:not(.partial) {
+  background: var(--focus);
+}
+.unknown {
+  color: var(--muted);
 }
 .date {
   position: absolute;
   bottom: -26px;
 }
 .tip {
-  --width: min(252px, 100%);
+  --width: min(282px, 100% - 24px);
   position: absolute;
-  top: 38px;
+  top: 50%;
+  transform: translateY(-50%);
   width: var(--width);
-  left: clamp(0px, var(--x) + 20px, 100% - var(--width));
-  padding: 10px 12px;
+  left: clamp(12px, var(--x) + 34px, 100% - var(--width) - 12px);
+  padding: 12px 14px;
   color: var(--text);
-  border: 1px solid var(--border);
-  background: var(--raised);
-  border-radius: var(--radius);
+  border: 1px solid var(--edge);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--float-shadow);
+  border-radius: 14px;
   font-size: var(--caption);
   pointer-events: none;
+  animation: reveal 200ms var(--ease-apple);
+}
+@keyframes reveal {
+  from { transform: translateY(-46%) scale(0.97); opacity: 0; }
 }
 .tip.left {
-  left: clamp(0px, var(--x) - var(--width) - 20px, 100% - var(--width));
+  left: clamp(12px, var(--x) - var(--width) - 34px, 100% - var(--width) - 12px);
 }
 .tip div {
   display: flex;
@@ -308,11 +363,23 @@ function move(event: KeyboardEvent, index: number) {
 .tip b {
   color: var(--text);
   font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.tip div:last-child b {
+  font-weight: 650;
 }
 .tip small {
   text-align: right;
   width: 100%;
   font-size: inherit;
   color: var(--amber);
+}
+@media (max-height: 740px) {
+  .tip {
+    top: calc(50% + 10px);
+    padding-block: 7px;
+  }
+  .tip div { margin-top: 2px; }
+  .tip small { line-height: 1.15; }
 }
 </style>

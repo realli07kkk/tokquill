@@ -41,10 +41,16 @@
   --accent: var(--primary);
   --selection: rgb(0 102 204 / 10%);
   --input-bar: #64b5ff;
+  --input-light: #79c2ff;
+  --output-light: #1689f2;
+  --read-bar: #37b5aa;
+  --write-bar: #9286dc;
   --highlight: rgb(0 102 204 / 20%);
   --focus: #0071e3;
   --amber: #875000;
   --warn: rgb(191 114 0 / 8%);
+  --success: #147841;
+  --success-bg: rgb(38 170 98 / 10%);
   --danger: #b42320;
   --failure: rgb(180 35 32 / 7%);
 }
@@ -75,10 +81,16 @@
   --accent: #53aaff;
   --selection: rgb(41 151 255 / 16%);
   --input-bar: #1e4e8c;
+  --input-light: #285fa3;
+  --output-light: #4ba8ff;
+  --read-bar: #39b9ad;
+  --write-bar: #a394f5;
   --highlight: rgb(41 151 255 / 32%);
   --focus: #2997ff;
   --amber: #ffc473;
   --warn: rgb(255 196 115 / 9%);
+  --success: #6ddd97;
+  --success-bg: rgb(65 203 118 / 11%);
   --danger: #ff9991;
   --failure: rgb(255 153 145 / 9%);
 }

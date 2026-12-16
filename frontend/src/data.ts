@@ -70,6 +70,25 @@ export function ratio(v: string | null, top: string | null) {
 export function value(b?: Bucket, key = 'total') {
   return b?.metrics[key]?.sum ?? null
 }
+// 输入合计可由来源单独报告。只有六项覆盖同一批事件且精确相符时才绘制构成。
+export function composition(b: Bucket) {
+  const complete = (key: string) => {
+    const m = b.metrics[key]
+    return m?.quality === 'Complete' && m.known === b.event_count ? m.sum : null
+  }
+  const input = complete('input')
+  const cache_read = complete('cache_read')
+  const cache_write = complete('cache_write')
+  const output = complete('output')
+  const incoming = complete('input_total')
+  const total = complete('total')
+  if (total == null || total === '0' || b.event_count === '0') return null
+  if (input == null || cache_read == null || cache_write == null || output == null || incoming == null)
+    return null
+  if (BigInt(input) + BigInt(cache_read) + BigInt(cache_write) !== BigInt(incoming)) return null
+  if (BigInt(incoming) + BigInt(output) !== BigInt(total)) return null
+  return { input, cache_read, cache_write, output }
+}
 export function note(b?: Bucket, key = 'total') {
   const m = b?.metrics[key]
   if (m?.quality === 'Partial') return '已知小计 · ' + m.known + '/' + b?.event_count

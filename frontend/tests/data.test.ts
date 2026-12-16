@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { number, ratio, day, series, note, scale, windowRows, rowHeight, type Bucket } from '../src/data.ts'
+import {
+  number, ratio, day, series, note, scale, windowRows, rowHeight, composition, type Bucket, type Metric,
+} from '../src/data.ts'
 test('整数精度和缺项', () => {
   assert.equal(number('9223372036854775807'), '9,223,372,036,854,775,807')
   assert.equal(number(null), '—')
@@ -20,6 +22,38 @@ test('UTC 跨年与缺失日期', () => {
   const days = series([], '2026-01-01', '2026-01-07')
   assert.equal(days.length, 7)
   assert.equal(days[5].bucket, undefined)
+})
+
+test('构成条要求总量、输入合计与四项同时完整，保留零和大整数', () => {
+  const full = (sum: string): Metric => ({ sum, known: '2', quality: 'Complete' })
+  const bucket: Bucket = {
+    key: null, event_count: '2',
+    metrics: {
+      input: full('30'), cache_read: full('70'), cache_write: full('0'), output: full('12'),
+      input_total: full('100'), total: full('112'),
+    },
+  }
+  const { metrics } = bucket
+  assert.deepEqual(composition(bucket), { input: '30', cache_read: '70', cache_write: '0', output: '12' })
+  for (const key of Object.keys(metrics)) {
+    for (const incomplete of [
+      { sum: null, known: '0', quality: 'Unknown' },
+      { sum: '0', known: '1', quality: 'Partial' },
+    ] as const) {
+      assert.equal(composition({ ...bucket, metrics: { ...metrics, [key]: incomplete } }), null)
+    }
+  }
+  assert.equal(composition({ ...bucket, metrics: { ...metrics, input_total: full('101') } }), null)
+  assert.equal(composition({ ...bucket, event_count: '3' }), null, '已知数必须匹配事件数')
+  assert.equal(composition({ key: null, event_count: '0', metrics: {} }), null)
+  for (const key of Object.keys(metrics)) metrics[key] = full('0')
+  assert.equal(composition(bucket), null, '总量为零时没有占比')
+  metrics.input = metrics.input_total = full('9223372036854775806')
+  metrics.output = full('1')
+  metrics.total = full('9223372036854775807')
+  assert.equal(composition(bucket)?.input, '9223372036854775806')
+  metrics.output = full('2')
+  assert.equal(composition(bucket), null, '超过安全整数时仍能识别 1 Token 的差异')
 })
 
 test('明细只渲染可视行并覆盖末行', () => {

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
-import { Plus, FolderOpen, PackageOpen, RefreshCw, ShieldCheck, Trash2, Check, X } from '@lucide/vue'
+import {
+  Activity, Blocks, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle, RefreshCw, ShieldCheck,
+  SlidersHorizontal, Trash2, X,
+} from '@lucide/vue'
 import Segments from './Segments.vue'
 import {
   time,
@@ -211,9 +214,10 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
 
 <template>
   <div v-if="!props.settings" class="manage">
-    <section v-for="section in sections" :key="section.kind">
+    <section v-for="section in sections" :key="section.kind" class="card">
       <div class="group-head">
-        <h2>{{ section.kind === 'builtin' ? '内置 Agent' : '自定义插件' }}</h2>
+        <h2 v-if="section.kind === 'builtin'"><Blocks />内置 Agent</h2>
+        <h2 v-else><Puzzle />自定义插件</h2>
         <button v-if="section.kind === 'custom'" :disabled="saving" @click="open('trust')">
           <PackageOpen />导入本地插件
         </button>
@@ -226,8 +230,15 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         </div>
         <div class="details grow">
           <div class="state">
-            <Check v-if="a.trusted && a.enabled && a.authorized && !a.issue" />
-            {{ !a.trusted ? '未信任' : !a.enabled ? '已停用' : a.authorized ? '已启用' : '待授权' }}
+            <span
+              class="badge"
+              :class="{
+                active: a.trusted && a.enabled && a.authorized && !a.issue,
+                pending: !a.trusted || (a.enabled && !a.authorized) || a.issue,
+              }"
+            >
+              {{ !a.trusted ? '未信任' : !a.enabled ? '已停用' : a.authorized ? '已启用' : '待授权' }}
+            </span>
             <span v-if="a.roots !== '0'" class="muted small">{{ a.roots }} 个目录</span>
             <span v-else-if="settings?.default_dirs[a.agent_id]" class="muted small">默认目录</span>
           </div>
@@ -278,8 +289,8 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
   </div>
 
   <div v-else class="manage">
-    <section>
-      <div class="group-head"><h2>偏好设置</h2></div>
+    <section class="card">
+      <div class="group-head"><h2><SlidersHorizontal />偏好设置</h2></div>
       <div class="setting">
         <span class="grow">外观</span>
         <Segments
@@ -312,9 +323,9 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         <button :disabled="!canSave" @click="apply('interval', '')">保存</button>
       </div>
     </section>
-    <section>
+    <section class="card">
       <div class="group-head">
-        <h2>本地存储</h2>
+        <h2><HardDrive />本地存储</h2>
         <span class="muted small">TokQuill v{{ status.version }}</span>
       </div>
       <div class="setting">
@@ -340,8 +351,8 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         {{ status.cleanup ? time(status.cleanup.at_ms) + ' UTC' : '尚未执行' }}
       </div>
     </section>
-    <section>
-      <div class="group-head"><h2>授权与扫描诊断</h2></div>
+    <section class="card">
+      <div class="group-head"><h2><Activity />授权与扫描诊断</h2></div>
       <div class="source diagnostic" v-for="a in status.agents" :key="a.agent_id">
         <div class="identity">
           <strong>{{ a.name }}</strong>
@@ -353,7 +364,13 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             :key="i"
             class="selectable"
           >
-            <span :class="{ issue: s.issue }">{{ s.issue || resultLabels[s.result] || s.result }}</span>
+            <span
+              class="badge"
+              :class="{
+                active: !s.issue && s.result === 'success',
+                pending: s.issue || ['failed', 'partial', 'interrupted'].includes(s.result),
+              }"
+            >{{ s.issue || resultLabels[s.result] || s.result }}</span>
             · 新增 {{ number(s.inserted) }} · 跳过 {{ number(s.skipped) }}
           </p>
         </div>
@@ -430,13 +447,16 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
 
 <style scoped>
 .manage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space);
   max-width: 1120px;
   margin-inline: auto;
 }
 section {
-  padding-top: 22px;
+  padding: 4px var(--inset);
 }
-.group-head, .setting, .source, .state, .actions, .plugins p, .dialog-title, .path, .shared, footer {
+.group-head, .group-head h2, .setting, .source, .state, .actions, .plugins p, .dialog-title, .path, .shared, footer {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -445,16 +465,24 @@ section {
   justify-content: space-between;
 }
 .group-head {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
+  min-height: 46px;
+  padding-top: 4px;
+  flex-wrap: wrap;
+}
+.group-head h2 svg {
+  color: var(--accent);
+  width: 18px;
+  height: 18px;
 }
 .setting, .source {
-  padding-block: 12px;
-  border-bottom: 1px solid var(--rule);
+  padding-block: 11px;
+}
+.setting + .setting, .source + .source, .source + .plugins {
+  border-top: 1px solid var(--rule);
 }
 .source {
-  gap: 16px;
-  padding-block: 18px;
+  gap: var(--space);
+  padding-block: 16px;
 }
 .diagnostic {
   padding-block: 11px;
@@ -479,19 +507,46 @@ p:not(:first-child) {
 .issue {
   color: var(--amber);
 }
-.state {
+.state, .actions {
   flex-wrap: wrap;
 }
-.state svg {
-  width: 15px;
-  height: 15px;
-  color: var(--accent);
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--pill);
+  padding: 2px 9px;
+  max-width: 100%;
+  color: var(--muted);
+  background: var(--hover);
+  font-size: var(--caption);
+  font-weight: 500;
+}
+.badge::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.badge.active {
+  color: var(--success);
+  background: var(--success-bg);
+}
+.badge.pending {
+  color: var(--amber);
+  background: var(--warn);
+}
+.source .actions {
+  justify-content: flex-end;
+  max-width: 44%;
 }
 .actions .danger {
   padding-inline: 6px;
 }
 .plugins {
-  padding: 20px 0;
+  padding: 14px 0 16px;
 }
 .plugins p:first-child {
   font-size: var(--body);
@@ -515,19 +570,30 @@ code {
 dialog {
   width: min(472px, 92vw);
   max-height: 90vh;
-  background: var(--canvas);
+  background: var(--raised);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--card-radius);
+  box-shadow: var(--float-shadow), 0 22px 80px rgb(0 0 0 / 16%);
   padding: 0;
   overflow: hidden;
 }
 dialog[open] {
   display: flex;
   flex-direction: column;
+  animation: present 200ms var(--ease-apple);
 }
 dialog::backdrop {
   background: var(--scrim);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: dim 200ms ease;
+}
+@keyframes present {
+  from { opacity: 0; transform: scale(0.96); }
+}
+@keyframes dim {
+  from { opacity: 0; }
 }
 .dialog-title {
   padding: 14px 16px 0 22px;
@@ -554,7 +620,7 @@ dialog::backdrop {
   border-radius: var(--radius);
 }
 .fingerprint, .path {
-  background: var(--sidebar);
+  background: var(--well);
   border-radius: var(--radius);
   margin: 8px 0;
   padding: 6px 8px;
@@ -568,7 +634,7 @@ dialog::backdrop {
 .root {
   display: block;
   margin-top: 4px;
-  color: var(--muted);
+  color: var(--text);
   unicode-bidi: isolate;
 }
 .dialogbody .issue {
@@ -590,8 +656,7 @@ dialog::backdrop {
   margin: 0;
 }
 footer {
-  padding: 12px 22px;
-  border-top: 1px solid var(--line);
+  padding: 0 22px 18px;
   justify-content: flex-end;
 }
 footer button {
@@ -600,6 +665,6 @@ footer button {
 @media (max-width: 800px) {
   .source { flex-wrap: wrap; }
   .details { min-width: 160px; }
-  .actions { margin-left: auto; }
+  .source .actions { margin-left: auto; max-width: 100%; }
 }
 </style>
