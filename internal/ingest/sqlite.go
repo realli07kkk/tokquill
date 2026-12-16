@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/core"
@@ -37,14 +36,6 @@ func (db virtualDB) Open(name string) (fs.File, error) {
 		return nil, fs.ErrNotExist
 	}
 	return virtualFile{io.NewSectionReader(part.f, 0, part.info.Size()), part.info}, nil
-}
-
-func (p section) fingerprint() (string, error) {
-	h, err := boundary(p.f, p.info.Size())
-	if err != nil {
-		return "", err
-	}
-	return core.Key(h, strconv.FormatInt(p.info.Size(), 10), strconv.FormatInt(p.info.ModTime().UnixNano(), 10)), nil
 }
 
 // SQLite 在只读 VFS 中读取已提交记录。使用私有 WAL 索引，不复制会话库，
@@ -95,13 +86,14 @@ func SQLite(ctx context.Context, file File, sink agent.Sink, query func(context.
 	if !stable() {
 		return core.Code("SOURCE_CHANGED")
 	}
-	stamp, err := files["source"].fingerprint()
+	stamp, err := fingerprint(file.File, info)
 	if err != nil {
 		return err
 	}
 	_, hasWAL := files["source-wal"]
 	if hasWAL {
-		w, err := files["source-wal"].fingerprint()
+		part := files["source-wal"]
+		w, err := fingerprint(part.f, part.info)
 		if err != nil {
 			return err
 		}

@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/realli07kkk/tokquill/internal/agent"
@@ -108,4 +110,28 @@ func Snapshot(ctx context.Context, sink agent.Sink, source core.Source, stamp st
 		}
 		return flush(stamp)
 	}
+}
+
+// FileSnapshot 为压缩流等不能直接定位记录边界的文件提供快照检查。
+func FileSnapshot(ctx context.Context, file File, sink agent.Sink, read func(Emit) error) error {
+	info, err := file.Stat()
+	if err != nil || info.Size() != file.Size {
+		return core.Code("SOURCE_CHANGED")
+	}
+	stamp, err := fingerprint(file.File, info)
+	if err != nil {
+		return err
+	}
+	return Snapshot(ctx, sink, file.Source, stamp, func() bool {
+		st, err := file.Root.Lstat(filepath.FromSlash(file.Path))
+		return err == nil && os.SameFile(st, info) && st.Size() == info.Size() && st.ModTime().Equal(info.ModTime())
+	}, read)
+}
+
+func fingerprint(f *os.File, info os.FileInfo) (string, error) {
+	h, err := boundary(f, info.Size())
+	if err != nil {
+		return "", err
+	}
+	return core.Key(h, strconv.FormatInt(info.Size(), 10), strconv.FormatInt(info.ModTime().UnixNano(), 10)), nil
 }

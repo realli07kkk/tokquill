@@ -24,6 +24,12 @@
 
 输入列为含缓存合计，显式零输入且读写缓存齐备时采用缓存和。用量 JSON 区分未上报和明确为零，缺字段且数据库默认填零时仍为未知。与 ZCode 按任务计算的上下文增量口径不同。支持活动 WAL、关库、原地完成与重放。自定义数据库需手动选择同名文件所在目录，不读取客户端配置或备份。仅合成验证。
 
+## DeepSeek Harness · experimental
+
+`builtin.deepseek-harness` 参照 0.3.0-rc.2 的默认 JSONL 后端。每个会话只取最高规范版本的 `session[.vN].jsonl[.zstd]`。当前版本为 v4，支持多帧 Zstandard 和明文，能读取 v0–v3 中使用相同用量字段的记录。拒绝未来版本、同代编码冲突、损坏压缩帧和无法确定继承边界的分叉。压缩尾帧未写完时保留原进度，补齐后复扫。限制单行 16 MiB、单会话解压后小于 1 GiB、至多 10 万条结算。
+
+按会话、轮次、步骤及重试链和序号识别请求。消息用量优先，否则取流中最后一个用量样本，结算和流片段不累加。另计有用量的摘要请求。分叉按最后一个带继承标记的边界切分，早期格式按逻辑事件序号跳过继承前缀。普通输入不含缓存，明确的请求总量和输出可确定输入合计。推理不再另加。未对账个人会话，不覆盖独立可选的 SQLite 后端及所有旧版迁移变体。
+
 ## 桌面显示与操作
 
 | 范围 | 合成验证 | 限制 |
@@ -51,6 +57,7 @@
 | Claude Code | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | `CLAUDE_CONFIG_DIR` 下的 `projects` |
 | iCode | `~/.chrys/sessions` | `%APPDATA%\chrys\sessions` | `CHRYS_SESSION_ROOT_DIR` 下的 `sessions` |
 | ZCode | `~/.zcode/cli/db` | `%USERPROFILE%\.zcode\cli\db` | 手动选择含 `db.sqlite` 的目录 |
+| DeepSeek Harness | `~/.dsh/sessions` | `%USERPROFILE%\.dsh\sessions` | `DSH_HOME` 下的 `sessions` |
 | 自定义插件 | 用户主目录下的 `default_dir` | 用户配置文件目录下的 `default_dir` | 由目标平台清单声明 |
 
 主目录由宿主获取。只有进程可见的绝对本地配置根才有效，设置了相对或远程根时请手动选目录。Codex 的 `archived_sessions` 可另行添加。以上为目录解析约定，真实客户端日志兼容性仍按各来源的实验性范围判断。

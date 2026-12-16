@@ -185,3 +185,29 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 		}
 	}
 }
+
+// Lines 读取一个快照中的完整 JSONL 行，沿用增量读取器的行长和编码限制。
+// 只在最终换行符后确认记录，写入中的末行留给下一个快照。
+func Lines(ctx context.Context, input io.Reader, consume func([]byte) error) error {
+	rd := bufio.NewReaderSize(input, 65536)
+	var at int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		b, err := line(rd)
+		if err == io.EOF {
+			return nil
+		}
+		if err == core.Code("RESOURCE_LIMIT") {
+			return err
+		}
+		if err != nil || !utf8.Valid(b) {
+			return core.Code("BAD_FORMAT")
+		}
+		if err := consume(clean(b, at)); err != nil {
+			return err
+		}
+		at += int64(len(b))
+	}
+}

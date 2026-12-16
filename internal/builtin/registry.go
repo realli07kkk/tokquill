@@ -4,6 +4,7 @@ import (
 	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/builtin/claude"
 	"github.com/realli07kkk/tokquill/internal/builtin/codex"
+	"github.com/realli07kkk/tokquill/internal/builtin/dsh"
 	"github.com/realli07kkk/tokquill/internal/builtin/icode"
 	"github.com/realli07kkk/tokquill/internal/builtin/zcode"
 )
@@ -22,6 +23,9 @@ func Registry() agent.Registry {
 		}},
 		{Adapter: zcode.Adapter{}, Name: "ZCode", Dirs: agent.Directories{
 			Darwin: ".zcode/cli/db", Windows: ".zcode/cli/db",
+		}},
+		{Adapter: dsh.Adapter{}, Name: "DeepSeek Harness", Dirs: agent.Directories{
+			Darwin: ".dsh/sessions", Windows: ".dsh/sessions", BaseEnv: "DSH_HOME",
 		}},
 	} {
 		if e := r.Add(item); e != nil {
