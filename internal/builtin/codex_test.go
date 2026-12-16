@@ -56,6 +56,35 @@ func TestCodexInheritedRecords(t *testing.T) {
 	}
 }
 
+func TestCodexEmbeddedHeaders(t *testing.T) {
+	for _, fork := range []bool{false, true} {
+		f := newFixture(t, "codex")
+		const file = "rollout-local.jsonl"
+		child := `{"type":"session_meta","payload":{"id":"SYNTHETIC_PRIVATE_thread","cwd":"child"}}` + "\n"
+		if fork {
+			child = strings.Replace(child, `"cwd"`, `"forked_from_id":"parent","cwd"`, 1)
+		}
+		parent := strings.ReplaceAll(rollout, "SYNTHETIC_PRIVATE_thread", "parent")
+		// 旧分叉会把一个或多个父会话头连同快照写入子文件。
+		f.write(file, []byte(child+parent))
+		if c := f.scan(false, nil); c.Issue != "" || c.Inserted != 0 || c.Skipped == 0 {
+			t.Fatal("inherited usage", c)
+		}
+		other := strings.Replace(usageRecord, "SYNTHETIC_PRIVATE_thread", "parent", 1)
+		f.write(file, []byte(child+parent+parent+other+usageRecord))
+		if c := f.scan(false, nil); c.Issue != "" || c.Inserted != 1 || c.Duplicates != 0 {
+			t.Fatal("canonical thread lost after resume", c)
+		}
+		rows := f.rows()
+		if len(rows) != 1 || *rows[0].Project != core.Key("child") || *rows[0].Model != "served" || *rows[0].Total != 12 {
+			t.Fatal("foreign project or duplicated usage")
+		}
+		if c := f.scan(true, nil); c.Issue != "" || c.Inserted != 0 || c.Duplicates != 1 {
+			t.Fatal("replayed inherited usage", c)
+		}
+	}
+}
+
 func TestCodexMixedGenerations(t *testing.T) {
 	f := newFixture(t, "codex")
 	const name = "year/month/day/rollout-test.jsonl"

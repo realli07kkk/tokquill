@@ -124,11 +124,11 @@ func TestCodexRetryBeforeFirstCheckpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}`)
-	if _, err := s.Do(ctx, Request{Op: "rescan"}); err != core.Partial || state(t, s).Scans[0].Result != "failed" {
-		t.Fatal("missing inheritance boundary", err)
+	write(`{"type":"session_meta","payload":{"id":"child","forked_from_id":"child"}}`)
+	if _, err := s.Do(ctx, Request{Op: "rescan"}); err != core.Partial || state(t, s).Scans[0].Result != "failed" || state(t, s).Scans[0].Issue != "AMBIGUOUS_ID" {
+		t.Fatal("self-referencing fork", err)
 	}
-	write(`{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent","forked_from_ordinal_exclusive":3}}`)
+	write(`{"type":"session_meta","payload":{"id":"child","forked_from_id":"parent"}}`)
 	if _, err := s.Do(ctx, Request{Op: "rescan"}); err != nil || state(t, s).Coverage != "complete" {
 		t.Fatal("resolved fork retained a fatal error", err)
 	}

@@ -41,8 +41,19 @@ func TestRollout(t *testing.T) {
 			t.Fatal(n)
 		}
 	}
-	if _, _, e = (&parser{}).Line([]byte(`{"type":"session_meta","payload":{"id":"b","forked_from_id":"a"}}`), 0); e == nil {
-		t.Fatal("fork")
+	fork := &parser{}
+	if v, code, err := fork.Line([]byte(`{"type":"session_meta","payload":{"id":"b","forked_from_id":"a"}}`), 0); err != nil || v != nil || code != "INHERITED_PREFIX" {
+		t.Fatal("fork without an ordinal", code, err)
+	}
+	if v, _, err := fork.Line(count(1, 1), 100); err != nil || v != nil {
+		t.Fatal("counted unverifiable fork snapshot", err)
+	}
+	after := &parser{}
+	if err := after.Restore(fork.State(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := after.Line(count(1, 1), 200); err != nil || v != nil {
+		t.Fatal("counted unverifiable fork snapshot after resume", err)
 	}
 }
 
@@ -87,10 +98,28 @@ func TestStillRejectsUnsafeCounts(t *testing.T) {
 	if _, code, err := p.Line([]byte("{"), 0); err != nil || code != "MALFORMED_RECORD" {
 		t.Fatal("broken record", code, err)
 	}
-	if _, _, err := p.Line([]byte(meta), 0); err != core.Code("AMBIGUOUS_ID") {
-		t.Fatal("second session", err)
+	if _, _, err := (&parser{}).Line([]byte(`{"type":"session_meta","payload":{"id":"a","forked_from_id":"a"}}`), 0); err != core.Code("AMBIGUOUS_ID") {
+		t.Fatal("self-referencing fork", err)
 	}
 	if _, _, err := p.Line([]byte(`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":-1,"cached_input_tokens":0,"output_tokens":1}}}}`), 0); err != core.Code("BAD_FORMAT") {
 		t.Fatal("invalid counter", err)
+	}
+}
+
+func TestRepeatedHeaderRetainsBaseline(t *testing.T) {
+	p := &parser{}
+	p.Line([]byte(meta), 0)
+	p.Line([]byte(turn), 100)
+	if v, code, err := p.Line(count(1, 1), 200); v == nil || err != nil || code != "" {
+		t.Fatal(code, err)
+	}
+	if v, code, err := p.Line([]byte(meta), 300); err != nil || code != "SKIPPED_METADATA" || v != nil {
+		t.Fatal(code, err)
+	}
+	if v, code, err := p.Line(count(1, 1), 400); err != nil || code != "" || v != nil {
+		t.Fatal("duplicate", code, err)
+	}
+	if v, code, err := p.Line(count(2, 1), 500); err != nil || code != "" || v == nil || *v.Project != core.Key("hidden") {
+		t.Fatal("lost baseline", code, err)
 	}
 }

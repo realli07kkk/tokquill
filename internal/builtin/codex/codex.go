@@ -129,19 +129,31 @@ func (p *parser) Line(b []byte, pos int64) (*ingest.Sample, string, error) {
 			p.modelPos = pos + 1
 			return nil, "", nil
 		}
-		// 带继承边界的线程只接受本线程的响应，不把继承的累计快照当成请求。
-		inherited := x.HistoryBase != nil || x.ForkBoundary != nil || x.SubagentStart != nil
-		if p.id != "" || x.Fork != nil && !inherited {
-			return nil, "", core.Code("AMBIGUOUS_ID")
-		}
 		if x.ID == "" {
 			return nil, "SKIPPED_METADATA", nil
 		}
-		p.id = core.Key(x.ID)
-		p.responsesOnly = inherited
+		id := core.Key(x.ID)
+		if p.id != "" {
+			// 上游以第一条会话头为准。重复的本线程头不重置基线，父线程头不覆盖项目。
+			if id == p.id {
+				return nil, "SKIPPED_METADATA", nil
+			}
+			p.responsesOnly = true
+			return nil, "INHERITED_PREFIX", nil
+		}
+		if x.Fork != nil && *x.Fork == x.ID {
+			return nil, "", core.Code("AMBIGUOUS_ID")
+		}
+		p.id = id
+		inherited := x.HistoryBase != nil || x.ForkBoundary != nil || x.SubagentStart != nil
+		p.responsesOnly = inherited || x.Fork != nil
 		p.project = "0"
 		if x.CWD != "" {
 			p.project = core.Key(x.CWD)
+		}
+		// 旧分叉没有可靠的快照切点。保留线程身份，等待明确属于本线程的逐响应记录。
+		if x.Fork != nil && !inherited {
+			return nil, "INHERITED_PREFIX", nil
 		}
 	case "token_usage_record":
 		return p.response(b)
