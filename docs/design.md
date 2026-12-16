@@ -17,3 +17,9 @@ Go 1.27 的 CLI 在创建 Wails 窗口前分流。Vue 3 桌面和 CLI 复用 ser
 事件按 Agent 和稳定事件摘要去重，事实变更拒绝整批。时延用独立关联键一对一匹配。游标、解析状态、事实和时延同事务提交。保留今天及此前 29 个 UTC 日明细，旧数据只留分组日桶和去重身份。重放只重建进度。跨 Agent 不自动去重。
 
 工作区优先级为 --workspace、TOKQUILL_DATA_DIR、平台应用数据目录的 TokQuill。用户信任库位于独立的 TokQuillHost。原始日志只读，正文不出解析器。项目以摘要显示，目录仅用于配置、授权和本机选择，不写诊断。
+
+## 存储实现
+
+[SQLite v1](../internal/storage/001.sql) 使用独立读写池和 WAL。写侧 IMMEDIATE，读侧 mode=ro 和 query_only，启动检查应用号、版本、完整 DDL 与连接 PRAGMA。只读命令不建库。批次条件更新需同时命中作用域、代际、旧位置和 rev。事实指纹是规范化后的 [at_ms,project_key,model,link_key,input,cache_read,cache_write,output,input_total] 紧凑 JSON 的 SHA-256。
+
+[归档](../internal/storage/archive.sql) 在同一事务写入日总表与项目模型明细桶、标记永久墓碑、删除已汇总明细并清理未认领时延。增加单行 cleanup 保存清理结果。归档后重放不恢复明细。
