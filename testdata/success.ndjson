@@ -1,0 +1,13 @@
+{"v":1,"type":"start","agent_id":"custom.example.toy","root":"/fixtures/input"}
+{"v":1,"type":"ready","agent_id":"custom.example.toy","version":"1.0.0","identity_version":1,"state_version":1}
+{"v":1,"type":"source","source_key":"d207dbe74a4c5946bdc1ba7c421348d0e78af5fa6eed5a36acd9a1eae0c86246","generation":"1ecbeb1be7b6c780056443a58a52b0a139c172cb47c3af2e4f6794c0df9c3cb1","role":"latency"}
+{"v":1,"type":"resume","rev":0,"cursor":null}
+{"v":1,"type":"batch","rev":0,"cursor":{"position":"19","state":[]},"events":[],"bindings":[{"link_key":"94ead18e77bdf4f03f0d44f1f6c8d2228d59ad6c5dd1c961499bc06e89d4658e","latency_ms":87}],"diagnostics":[]}
+{"v":1,"type":"commit","rev":1}
+{"v":1,"type":"end_source"}
+{"v":1,"type":"source","source_key":"d2c4b9729ebec7f251880fff9c3c5e1e60323e16e4b60653f49c9778bfa480b1","generation":"e7959ded9799ea283faa8477d6d978e667fb7b5078a28f2420f6676dc7ae09ac","role":"usage"}
+{"v":1,"type":"resume","rev":0,"cursor":null}
+{"v":1,"type":"batch","rev":0,"cursor":{"position":"74","state":[]},"events":[{"event_key":"524934efc0d37fc462626dd5e89e4e0d7ff4c97d420bf71f4d97d1bce6893daa","link_key":"94ead18e77bdf4f03f0d44f1f6c8d2228d59ad6c5dd1c961499bc06e89d4658e","at_ms":1735689600000,"project_key":null,"model":"toy-1","input":null,"cache_read":0,"cache_write":null,"output":7,"input_total":null}],"bindings":[],"diagnostics":[]}
+{"v":1,"type":"commit","rev":1}
+{"v":1,"type":"end_source"}
+{"v":1,"type":"finish"}

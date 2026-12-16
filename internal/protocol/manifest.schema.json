@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TokQuill external plugin manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifest_version",
+    "protocol",
+    "agent_id",
+    "version",
+    "identity_version",
+    "state_version",
+    "display_name",
+    "platform",
+    "entry",
+    "entry_sha256"
+  ],
+  "properties": {
+    "manifest_version": {
+      "const": 1
+    },
+    "protocol": {
+      "const": 1
+    },
+    "agent_id": {
+      "type": "string",
+      "pattern": "^custom\\.[a-z][a-z0-9-]{0,30}\\.[a-z][a-z0-9-]{0,30}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$"
+    },
+    "identity_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "state_version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^\u0000-\u001f\u007f]+$"
+    },
+    "platform": {
+      "type": "string",
+      "enum": [
+        "windows-amd64",
+        "windows-arm64",
+        "darwin-amd64",
+        "darwin-arm64"
+      ]
+    },
+    "entry": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,47}(\\.exe)?$"
+    },
+    "entry_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

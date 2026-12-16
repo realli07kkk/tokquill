@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "protocol": 1,
+  "agent_id": "custom.example.toy",
+  "version": "1.0.0",
+  "identity_version": 1,
+  "state_version": 1,
+  "display_name": "Toy Usage",
+  "platform": "darwin-arm64",
+  "entry": "toy",
+  "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}
