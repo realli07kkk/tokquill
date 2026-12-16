@@ -14,3 +14,33 @@
 控制字符范围由 JSON 解码为字符后再编译正则，避免 Go 正则不支持双重转义的 Unicode 模式。协议字段约束保持一致。
 
 [独立 Go 示例](../examples/toy) 只读取固定的两个合成追加文件。签名结果 intact 在 macOS 仅表示 codesign 严格校验通过，可包含临时签名，Windows 使用离线缓存 WinVerifyTrust。不能据此确认发布者。未验证签名也需要用户逐个指纹明确批准。
+
+## 本机试跑
+
+需要 Python 3.10+ 和 Go 1.27。以下命令从仓库根执行，假定已将构建出的 tokquill 加入 PATH。建议使用单独工作区。示例只读 testdata/input，安装和信任仍属于当前操作系统用户。
+
+```sh
+python3 scripts/package-toy.py bin/example-package
+tokquill plugins inspect bin/example-package
+```
+
+检查两次显示的复合摘要与预期一致，确认程序来源可信后，将 FINGERPRINT 替换为该摘要。
+
+```sh
+tokquill plugins trust bin/example-package --fingerprint FINGERPRINT
+tokquill --workspace bin/example-data agents enable custom.example.toy --root testdata/input
+tokquill --workspace bin/example-data rescan
+tokquill --workspace bin/example-data overview --from 2025-01-01 --to 2025-01-02
+tokquill --workspace bin/example-data agents disable custom.example.toy
+tokquill plugins revoke custom.example.toy
+```
+
+预期只有一条事件，输出 7、缓存读 0，总量未知。超过保留期后时延不会保留。包生成工具只创建尚不存在的目标目录。可用 --target 显式指定 darwin-arm64、darwin-amd64、windows-arm64 或 windows-amd64。
+
+## 更新与撤销
+
+新程序放入独立目录后重新生成清单，先检查、再确认指纹、再授权。宿主使用受控副本。二进制或清单字节改变都会使旧指纹失效。撤销作用于当前用户的所有工作区，取消注册和授权，保留原始包、安装副本及既有数据。原地改名或覆盖已安装的文件可能造成拒绝执行。
+
+## 限制
+
+握手 5 秒，空闲 30 秒，单次进程预算 15 分钟，结束宽限 2 秒。遵循每次提交等待确认的顺序。出现未知结构、身份冲突、状态不兼容或崩溃时，先根据受控错误码修正插件。禁止在状态数组、model 或诊断中编码原始内容。宿主检查格式和已知敏感模式，无法识别所有伪装在合法字段中的内容。
