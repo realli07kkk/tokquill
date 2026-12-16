@@ -45,3 +45,7 @@ Vue 生产构建、类型检查与 Node 测试通过。Playwright 在 tests/prev
 ### 本地构建
 
 macOS arm64 上通过 production 资源构建、竞态测试、Wails v3.1.0 原生窗口、命令行、键盘正常退出和临时签名验证。两类内置来源合成日志各 123 条。GUI 和 CLI 今日 64 条、222976 Token，七天 246 条、857064 Token，模型小计 503070 与 353994。lipo 检出 arm64 和 x86_64，两片最低系统均为 13.0。Intel 未实机运行。Windows amd64 与 arm64 使用 CGO_ENABLED=0 交叉编译，file 确认 PE32+ GUI 类型，未实机运行或签名。正式发布门禁见 build.md。
+
+### 采集覆盖回归
+
+先复现目录移走仍显示成功、坏记录在下次空扫后丢失告警。修复后 go test ./internal/service ./internal/cli ./internal/storage 通过。修复源后显式重建进度，重新核对覆盖情况。

@@ -30,9 +30,19 @@ type Session struct {
 }
 
 func (d *DB) Interrupt(ctx context.Context) error {
-	_, e := d.write.ExecContext(ctx, "UPDATE scan_status SET result='interrupted',issue_code='INTERRUPTED',finished_ms=? WHERE result='running'", time.Now().UnixMilli())
+	_, e := d.write.ExecContext(ctx, "UPDATE scan_status SET result='interrupted',issue_code=coalesce(issue_code,'INTERRUPTED'),finished_ms=? WHERE result='running'", time.Now().UnixMilli())
 	return classify(e)
 }
+
+// 执行前目录丢失或信任变化时，也要使旧的成功状态失效。禁止在此路径清游标。
+func (d *DB) Blocked(ctx context.Context, id, root, issue string) error {
+	now := time.Now().UnixMilli()
+	_, e := d.write.ExecContext(ctx, `UPDATE scan_status SET result='failed',issue_code=?,
+started_ms=?,finished_ms=?,inserted_count=0,duplicate_count=0,skipped_count=0
+WHERE agent_id=? AND root_id=?`, issue, now, now, id, root)
+	return classify(e)
+}
+
 func (d *DB) Start(ctx context.Context, a core.Descriptor, root string, replay bool, guard func() error) (*Session, error) {
 	s := &Session{ctx: ctx, db: d, agent: a, root: root, guard: guard, seen: map[[2]string]bool{}}
 	err := d.tx(ctx, func(t *sql.Tx) error {
@@ -58,9 +68,19 @@ func (d *DB) Start(ctx context.Context, a core.Descriptor, root string, replay b
 			if mismatch {
 				return core.Code("INCOMPATIBLE_STATE")
 			}
+			// 无变化的增量扫描不能证明先前跳过的记录已经修复。
+			var previous string
+			e := t.QueryRowContext(ctx, "SELECT coalesce(issue_code,'') FROM scan_status WHERE agent_id=? AND root_id=?", a.ID, root).Scan(&previous)
+			if e != nil && e != sql.ErrNoRows {
+				return e
+			}
+			switch previous {
+			case "PARTIAL_USAGE", "MALFORMED_RECORD", "UNKNOWN_MODEL", "RESET_BASELINE", "AMBIGUOUS_ID":
+				s.Issue = previous
+			}
 		}
-		_, e := t.ExecContext(ctx, `INSERT INTO scan_status(agent_id,root_id,started_ms,result) VALUES (?,?,?,'running')
-ON CONFLICT DO UPDATE SET started_ms=excluded.started_ms,finished_ms=NULL,result='running',issue_code=NULL,inserted_count=0,duplicate_count=0,skipped_count=0`, a.ID, root, time.Now().UnixMilli())
+		_, e := t.ExecContext(ctx, `INSERT INTO scan_status(agent_id,root_id,started_ms,result,issue_code) VALUES (?,?,?,'running',nullif(?,''))
+ON CONFLICT DO UPDATE SET started_ms=excluded.started_ms,finished_ms=NULL,result='running',issue_code=excluded.issue_code,inserted_count=0,duplicate_count=0,skipped_count=0`, a.ID, root, time.Now().UnixMilli(), s.Issue)
 		return e
 	})
 	return s, err
@@ -181,7 +201,7 @@ func (s *Session) Commit(b core.Batch) (core.Checkpoint, error) {
 		if rows, _ := r.RowsAffected(); rows != 1 {
 			return core.Stale
 		}
-		_, e = t.ExecContext(ctx, `UPDATE scan_status SET inserted_count=inserted_count+?,duplicate_count=duplicate_count+?,skipped_count=skipped_count+? WHERE agent_id=? AND root_id=?`, n.Inserted, n.Duplicates, n.Skipped, a, s.root)
+		_, e = t.ExecContext(ctx, `UPDATE scan_status SET inserted_count=inserted_count+?,duplicate_count=duplicate_count+?,skipped_count=skipped_count+?,issue_code=coalesce(nullif(?,''),issue_code) WHERE agent_id=? AND root_id=?`, n.Inserted, n.Duplicates, n.Skipped, n.Issue, a, s.root)
 		return e
 	})
 	if err != nil {

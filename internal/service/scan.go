@@ -127,6 +127,11 @@ func (s *Service) scan(ctx context.Context, r Request) (any, error) {
 		if err == nil {
 			session, err = d.Start(ctx, a.Descriptor(), root.ID, r.Replay, guard)
 		}
+		if err != nil && Exit(err) != 6 && ctx.Err() == nil {
+			if e := d.Blocked(ctx, id, root.ID, string(Code(err))); e != nil {
+				return rep, e
+			}
+		}
 		if err == nil {
 			err = execute(ctx, a, root, session)
 			res.Counts = session.Counts
