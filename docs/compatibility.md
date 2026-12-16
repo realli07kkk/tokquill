@@ -10,7 +10,7 @@
 
 ## Claude Code · experimental
 
-建议 ~/.claude/projects，递归覆盖主会话和子目录。参考 [会话存储](https://code.claude.com/docs/en/how-claude-code-works) 和 [缓存语义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。以 requestId 和 message.id 摘要标识尝试和响应，只有明确终态才计入。无终态、缺身份、无法识别的记录保守降级，可能少计。输入、缓存读、缓存创建分别累计。同一身份不同事实拒绝覆盖。未获真实客户端版本证据，公开 API 不保证 JSONL 结构。
+建议 ~/.claude/projects，递归覆盖主会话和子目录。参考 [会话存储](https://code.claude.com/docs/en/how-claude-code-works) 和 [缓存语义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。只计带 requestId、message.id、用量对象和已知终态的 assistant 响应。身份不全、流式片段和不兼容记录跳过，不降低当前格式的覆盖。合法终态的计数全未知、计数非法或时间损坏仍提示。输入、缓存读、缓存创建分别累计。同一身份不同事实拒绝覆盖。未对账真实客户端会话，公开 API 不保证 JSONL 结构。
 
 ## iCode · experimental
 

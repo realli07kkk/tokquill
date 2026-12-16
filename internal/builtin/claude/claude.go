@@ -3,13 +3,14 @@ package claude
 
 import (
 	"encoding/json"
+	"time"
+
 	"github.com/realli07kkk/tokquill/internal/core"
 	"github.com/realli07kkk/tokquill/internal/ingest"
-	"time"
 )
 
 func Adapter() ingest.JSONL {
-	return ingest.JSONL{Info: core.Descriptor{ID: "builtin.claude-code", Version: "0.1.0", Identity: 1, State: 1}, New: func() ingest.Parser { return parser{} }}
+	return ingest.JSONL{Info: core.Descriptor{ID: "builtin.claude-code", Version: "0.1.1", Identity: 1, State: 1}, New: func() ingest.Parser { return parser{} }}
 }
 
 type parser struct{}
@@ -51,7 +52,7 @@ func (parser) Line(b []byte, _ int64) (*ingest.Sample, string, error) {
 	case "user", "summary", "progress", "system", "queue-operation", "file-history-snapshot", "last-prompt", "permission-mode", "custom-title", "agent-name", "agent-color", "pr-link", "attachment", "attribution-snapshot", "mode", "ai-title", "worktree-state", "tag":
 		return nil, "", nil
 	default:
-		return nil, "", core.Code("UNSUPPORTED_SOURCE")
+		return nil, "SKIPPED_METADATA", nil
 	}
 	var r record
 	if json.Unmarshal(b, &r) != nil {
@@ -59,18 +60,14 @@ func (parser) Line(b []byte, _ int64) (*ingest.Sample, string, error) {
 	}
 	m := r.Message
 	u := m.Usage
-	if u == nil {
-		return nil, "PARTIAL_USAGE", nil
-	}
-	if m.Role != "assistant" || m.ID == "" || r.Request == "" {
-		return nil, "AMBIGUOUS_ID", nil
+	// 只接受能按请求和响应去重的终态。旧记录与中间片段不补造身份或用量。
+	if m.Role != "assistant" || m.ID == "" || r.Request == "" || u == nil {
+		return nil, "SKIPPED_METADATA", nil
 	}
 	switch m.Stop {
 	case "end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal", "model_context_window_exceeded":
-	case "":
-		return nil, "PARTIAL_USAGE", nil
 	default:
-		return nil, "", core.Code("UNSUPPORTED_SOURCE")
+		return nil, "SKIPPED_METADATA", nil
 	}
 	at, e := time.Parse(time.RFC3339Nano, r.Timestamp)
 	if e != nil || at.UnixMilli() < 0 {
