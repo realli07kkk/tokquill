@@ -38,7 +38,7 @@ func (a JSONL) Scan(ctx context.Context, r core.Root, s agent.Sink) error {
 		}
 	}
 	return Walk(ctx, r, selectFile, func(file File) error {
-		return scanFile(ctx, s, file.File, file.Size, file.Source, a.New)
+		return a.ScanFile(ctx, s, file)
 	})
 }
 
@@ -79,7 +79,10 @@ func clean(b []byte, pos int64) []byte {
 	}
 	return bytes.TrimSpace(b)
 }
-func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src core.Source, newParser func() Parser) error {
+
+// ScanFile 按完整行续读一个明文文件，供混合存储的来源在选定文件后调用。
+func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
+	f, size, src := file.File, file.Size, file.Source
 	var cp core.Checkpoint
 	var e error
 	for {
@@ -116,7 +119,7 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 	if at == size {
 		return nil
 	}
-	parser := newParser()
+	parser := a.New()
 	if cp.Cursor != nil {
 		e = parser.Restore(cp.Cursor.State[1:], func(offset int64) ([]byte, error) {
 			if offset < 0 || offset >= at {

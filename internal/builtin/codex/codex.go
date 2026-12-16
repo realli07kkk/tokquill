@@ -3,15 +3,12 @@ package codex
 
 import (
 	"encoding/json"
-	"github.com/realli07kkk/tokquill/internal/core"
-	"github.com/realli07kkk/tokquill/internal/ingest"
 	"strconv"
 	"time"
-)
 
-func Adapter() ingest.JSONL {
-	return ingest.JSONL{Info: core.Descriptor{ID: "builtin.codex", Version: "0.1.0", Identity: 1, State: 1}, New: func() ingest.Parser { return &parser{} }}
-}
+	"github.com/realli07kkk/tokquill/internal/core"
+	"github.com/realli07kkk/tokquill/internal/ingest"
+)
 
 type usage struct {
 	Input  *int64 `json:"input_tokens"`
@@ -38,19 +35,17 @@ func (u usage) values() (snapshot, bool) {
 }
 
 type record struct {
-	Type      string
-	Timestamp string
-	Payload   struct {
+	Type    string
+	Payload struct {
 		ID    string
 		Fork  *string `json:"forked_from_id"`
 		CWD   string
-		Type  string
 		Model string
-		Info  *struct {
-			Total usage `json:"total_token_usage"`
-			Last  usage `json:"last_token_usage"`
-		}
 	}
+}
+type tokenInfo struct {
+	Total usage `json:"total_token_usage"`
+	Last  usage `json:"last_token_usage"`
 }
 type parser struct {
 	id, project, model string
@@ -59,6 +54,10 @@ type parser struct {
 }
 
 func (p *parser) State() []string {
+	// 文件前缀可能只有旧记录。允许确认前缀，但不为它编造会话或累计基线。
+	if p.id == "" {
+		return nil
+	}
 	a := []string{p.id, p.project, strconv.FormatInt(p.modelPos, 10)}
 	for _, n := range p.prev {
 		a = append(a, strconv.FormatInt(n, 10))
@@ -66,6 +65,10 @@ func (p *parser) State() []string {
 	return a
 }
 func (p *parser) Restore(v []string, read func(int64) ([]byte, error)) error {
+	if len(v) == 0 {
+		*p = parser{}
+		return nil
+	}
 	if len(v) != 7 || !core.Digest(v[0]) || !core.Digest(v[1]) && v[1] != "0" {
 		return core.Protocol
 	}
@@ -92,44 +95,68 @@ func (p *parser) Restore(v []string, read func(int64) ([]byte, error)) error {
 	return nil
 }
 func (p *parser) Line(b []byte, pos int64) (*ingest.Sample, string, error) {
-	var r record
-	if json.Unmarshal(b, &r) != nil {
+	var header struct{ Type string }
+	if json.Unmarshal(b, &header) != nil {
 		if p.id == "" {
 			return nil, "", core.Code("BAD_FORMAT")
 		}
 		return nil, "MALFORMED_RECORD", nil
 	}
-	x := r.Payload
-	if r.Type == "session_meta" {
-		if x.Fork != nil || x.ID == "" || p.id != "" {
+	if p.id == "" && header.Type != "session_meta" {
+		return nil, "SKIPPED_METADATA", nil
+	}
+	// 只在对应类型下解码用量字段。快照、通信等记录可以有完全不同的 payload。
+	switch header.Type {
+	case "session_meta", "turn_context":
+		var r record
+		if json.Unmarshal(b, &r) != nil {
+			return nil, "MALFORMED_RECORD", nil
+		}
+		x := r.Payload
+		if header.Type == "turn_context" {
+			p.model = x.Model
+			p.modelPos = pos + 1
+			return nil, "", nil
+		}
+		if x.Fork != nil || p.id != "" {
 			return nil, "", core.Code("AMBIGUOUS_ID")
+		}
+		if x.ID == "" {
+			return nil, "SKIPPED_METADATA", nil
 		}
 		p.id = core.Key(x.ID)
 		p.project = "0"
 		if x.CWD != "" {
 			p.project = core.Key(x.CWD)
 		}
-		return nil, "", nil
-	}
-	if p.id == "" {
-		return nil, "", core.Code("UNSUPPORTED_SOURCE")
-	}
-	switch r.Type {
-	case "turn_context":
-		p.model = x.Model
-		p.modelPos = pos + 1
 	case "event_msg":
-		if x.Type == "token_count" && x.Info != nil {
-			return p.count(r)
+		var event struct {
+			Timestamp string
+			Payload   struct {
+				Type string
+				Info json.RawMessage
+			}
 		}
-	case "response_item", "compacted", "commentary", "turn_metrics":
+		if json.Unmarshal(b, &event) != nil {
+			return nil, "MALFORMED_RECORD", nil
+		}
+		if x := event.Payload; x.Type == "token_count" && len(x.Info) != 0 {
+			var info *tokenInfo
+			if json.Unmarshal(x.Info, &info) != nil {
+				return nil, "MALFORMED_RECORD", nil
+			}
+			if info != nil {
+				return p.count(event.Timestamp, info)
+			}
+		}
+	case "response_item", "compacted", "commentary", "turn_metrics", "world_state",
+		"inter_agent_communication", "inter_agent_communication_metadata":
 	default:
-		return nil, "", core.Code("UNSUPPORTED_SOURCE")
+		return nil, "SKIPPED_METADATA", nil
 	}
 	return nil, "", nil
 }
-func (p *parser) count(r record) (*ingest.Sample, string, error) {
-	info := r.Payload.Info
+func (p *parser) count(timestamp string, info *tokenInfo) (*ingest.Sample, string, error) {
 	cur, ok := info.Total.values()
 	if !ok {
 		return nil, "", core.Code("BAD_FORMAT")
@@ -149,7 +176,7 @@ func (p *parser) count(r record) (*ingest.Sample, string, error) {
 			return nil, "RESET_BASELINE", nil
 		}
 	}
-	at, e := time.Parse(time.RFC3339Nano, r.Timestamp)
+	at, e := time.Parse(time.RFC3339Nano, timestamp)
 	if e != nil || at.UnixMilli() < 0 {
 		return nil, "MALFORMED_RECORD", nil
 	}

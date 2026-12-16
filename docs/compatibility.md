@@ -4,7 +4,7 @@
 
 ## Codex · experimental
 
-候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [rust-v0.100.0 协议](https://github.com/openai/codex/blob/rust-v0.100.0/codex-rs/protocol/src/protocol.rs) 和 [累计与上下文填充](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs)。测试基线是字段形状，不承诺该版本的每个变体。
+候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [初始协议](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs) 和 [持久化记录类型](https://github.com/openai/codex/blob/4ef836f883c38ba6d39e6920f335ce6452b7de33/codex-rs/history/src/rollout_payload.rs)。按格式筛选，明文 JSONL 和冷存储 rollout-*.jsonl.zst 同名时优先明文。跳过有效会话头之前的旧记录、无 ID 的旧头和未识别的元数据，继续寻找可用记录。world_state 与 Agent 间通信不参与计数。损坏的 JSON、非法计数和继承歧义仍会提示。
 
 按 session_meta.id 摘要和累计输入、输出序列去重。首次须累计与最近值相符，以后逐项验证差量与最近值。忽略重复、推理子项和上下文长度。缺写缓存时普通输入和缓存写为未知。turn_context 变更只影响后续增量。模型通过已提交元数据偏移恢复。无法证明继承范围的分叉会话暂不计入。回退、缺口只重建基线并降级。未验证 Windows 和 macOS 的真实会话。
 

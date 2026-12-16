@@ -45,3 +45,49 @@ func TestRollout(t *testing.T) {
 		t.Fatal("fork")
 	}
 }
+
+func TestSkipUnrelatedRecords(t *testing.T) {
+	p := &parser{}
+	for _, line := range []string{`{"type":"legacy","payload":"ignored"}`, string(count(1, 1)), `{"type":"session_meta","payload":{}}`} {
+		if v, code, err := p.Line([]byte(line), 0); err != nil || v != nil || code != "SKIPPED_METADATA" {
+			t.Fatal("record before header", code, err)
+		}
+	}
+	resumed := &parser{}
+	if err := resumed.Restore(p.State(), nil); err != nil {
+		t.Fatal("checkpoint without a header", err)
+	}
+	for _, line := range []string{meta, turn, `{"type":"world_state","payload":{"full":true,"state":{}}}`,
+		`{"type":"inter_agent_communication","payload":{}}`, `{"type":"inter_agent_communication_metadata","payload":{}}`,
+		`{"type":"response_item","payload":{"id":7}}`, `{"type":"event_msg","payload":{"type":"other","info":"other"}}`} {
+		if v, code, err := resumed.Line([]byte(line), 0); err != nil || v != nil || code != "" {
+			t.Fatal("unexpected metadata diagnostic", code, err)
+		}
+	}
+	if v, code, err := resumed.Line(count(1, 1), 0); err != nil || v == nil || code != "" || *v.InputTotal != 10 {
+		t.Fatal("prefix contaminated the first increment", code, err)
+	}
+	if v, code, err := resumed.Line([]byte(`{"type":"other","payload":[1]}`), 0); err != nil || v != nil || code != "SKIPPED_METADATA" {
+		t.Fatal("unrelated record", code, err)
+	}
+	if v, code, err := resumed.Line(count(2, 1), 0); err != nil || v == nil || code != "" || *v.Output != 2 {
+		t.Fatal("metadata interrupted the next increment", code, err)
+	}
+}
+
+func TestStillRejectsUnsafeCounts(t *testing.T) {
+	p := &parser{}
+	if _, _, err := p.Line([]byte("{"), 0); err != core.Code("BAD_FORMAT") {
+		t.Fatal("broken file header", err)
+	}
+	p.Line([]byte(meta), 0)
+	if _, code, err := p.Line([]byte("{"), 0); err != nil || code != "MALFORMED_RECORD" {
+		t.Fatal("broken record", code, err)
+	}
+	if _, _, err := p.Line([]byte(meta), 0); err != core.Code("AMBIGUOUS_ID") {
+		t.Fatal("second session", err)
+	}
+	if _, _, err := p.Line([]byte(`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":-1,"cached_input_tokens":0,"output_tokens":1}}}}`), 0); err != core.Code("BAD_FORMAT") {
+		t.Fatal("invalid counter", err)
+	}
+}
