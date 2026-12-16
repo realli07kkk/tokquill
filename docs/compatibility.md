@@ -7,3 +7,7 @@
 候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [rust-v0.100.0 协议](https://github.com/openai/codex/blob/rust-v0.100.0/codex-rs/protocol/src/protocol.rs) 和 [累计与上下文填充](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs)。测试基线是字段形状，不承诺该版本的每个变体。
 
 按 session_meta.id 摘要和累计输入、输出序列去重。首次须累计与最近值相符，以后逐项验证差量与最近值。忽略重复、推理子项和上下文长度。缺写缓存时普通输入和缓存写为未知。turn_context 变更只影响后续增量。模型通过已提交元数据偏移恢复。无法证明继承范围的分叉会话暂不计入。回退、缺口只重建基线并降级。未验证 Windows 和 macOS 的真实会话。
+
+## Claude Code · experimental
+
+建议 ~/.claude/projects，递归覆盖主会话和子目录。参考 [会话存储](https://code.claude.com/docs/en/how-claude-code-works) 和 [缓存语义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。以 requestId 和 message.id 摘要标识尝试和响应，只有明确终态才计入。无终态、缺身份、无法识别的记录保守降级，可能少计。输入、缓存读、缓存创建分别累计。同一身份不同事实拒绝覆盖。未获真实客户端版本证据，公开 API 不保证 JSONL 结构。
