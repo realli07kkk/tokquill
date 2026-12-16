@@ -419,29 +419,6 @@ header h1 + .action {
   padding: 17px 22px;
   min-height: 63px;
 }
-table.history {
-  border-collapse: collapse;
-  width: 100%;
-  font-size: 13px;
-}
-.history th,
-.history td {
-  padding: 14px 18px;
-  text-align: right;
-  white-space: nowrap;
-  border-top: 1px solid var(--line);
-}
-.history th {
-  font-size: 12px;
-  font-weight: 500;
-  padding-block: 10px;
-  background: var(--surface);
-}
-.history th:first-child,
-.history td:first-child {
-  text-align: left;
-  padding-left: 22px;
-}
 .footnote {
   margin-top: 15px;
 }
@@ -489,25 +466,30 @@ table.history {
 .setting code {
   max-width: 72%;
 }
-.tablewrap {
-  overflow: auto;
-  max-height: calc(100vh - 280px);
+.content.history {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
 }
-.history thead {
-  position: sticky;
-  top: 0;
-  background: var(--surface);
-  z-index: 1;
+.history .blank {
+  flex: 1;
 }
-.history td,
-.history th {
-  font-size: 12px;
-  padding: 11px 12px;
+.pagination {
+  flex: none;
+  margin-top: auto;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--caption);
+  padding: 9px var(--gutter);
 }
-.history td.truncate {
-  display: table-cell;
+.pagination button {
+  color: var(--text);
+  padding: 0 8px;
 }
-.pagination,
+.pagination svg {
+  width: 13px;
+}
 footer {
   padding: 15px 20px;
   justify-content: flex-end;

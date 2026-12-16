@@ -10,6 +10,7 @@ import {
   RefreshCw,
   ShieldCheck,
   ChevronRight,
+  ChevronLeft,
   Square,
   X,
   AlertTriangle,
@@ -240,6 +241,15 @@ async function changed(id?: string) {
   schedule()
   if (id) await scan(id)
 }
+// 在 Wails 处理系统右键菜单之前选中单元格，保留用户已有的局部选区。
+function selectCell(event: MouseEvent) {
+  const cell = event.target instanceof Element ? event.target.closest('td') : null
+  const selection = window.getSelection()
+  if (!cell || cell.querySelector('button, svg') || !selection) return
+  if (!selection.isCollapsed && selection.containsNode(cell, true)) return
+  selection.selectAllChildren(cell)
+}
+
 function shortcut(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
   const target = event.target
@@ -376,7 +386,14 @@ onUnmounted(() => {
           </button>
         </template>
       </div>
-      <section ref="content" class="content" :aria-label="pages[page]" :aria-busy="loading">
+      <section
+        ref="content"
+        class="content"
+        :class="{ history: page === 2 }"
+        :aria-label="pages[page]"
+        :aria-busy="loading"
+        @contextmenu="selectCell"
+      >
         <template v-if="page === 0">
           <div v-if="firstRun" class="welcome">
             <Feather aria-hidden="true" />
@@ -402,32 +419,28 @@ onUnmounted(() => {
           />
         </template>
         <template v-else-if="page === 2">
-          <div class="card">
-            <div class="sectionhead">
-              <h2>用量明细</h2>
-              <span class="muted small">保留最近 30 个 UTC 日期</span>
-            </div>
-            <div v-if="recent?.truncated" class="alert">
-              {{ recent.retained_from }} 之前仅保留汇总<button class="link" @click="page = 0">
-                返回总览
-              </button>
-            </div>
-            <HistoryTable
-              v-if="recent?.rows.length"
-              :key="cursor"
-              :rows="recent.rows"
-              :agents="status?.agents ?? []"
-            />
-            <div v-else class="blank">{{ loading ? '读取中…' : '所选范围没有留存明细' }}</div>
-            <div class="pagination">
-              <button @click="back" :disabled="!previous.length || loading">上一页</button>第
-              {{ previous.length + 1 }} 页<button
-                @click="next"
-                :disabled="!recent?.next_cursor || loading"
-              >
-                下一页
-              </button>
-            </div>
+          <div v-if="recent?.truncated" class="alert" role="status">
+            {{ recent.retained_from }} 之前仅保留汇总
+            <button class="link" @click="page = 0">返回总览</button>
+          </div>
+          <HistoryTable
+            v-if="recent?.rows.length"
+            :key="cursor"
+            :rows="recent.rows"
+            :agents="status?.agents ?? []"
+          />
+          <div v-else-if="loading" class="blank" role="status">正在读取明细…</div>
+          <div v-else-if="!invalidRange && !queryError" class="blank">所选范围没有留存明细</div>
+          <div class="pagination">
+            <span class="grow">仅保留最近 30 个 UTC 日期的明细</span>
+            <span v-if="recent">本页 {{ recent.rows.length }} 条</span>
+            <button @click="back" :disabled="!previous.length || loading">
+              <ChevronLeft />上一页
+            </button>
+            <span>第 {{ previous.length + 1 }} 页</span>
+            <button @click="next" :disabled="!recent?.next_cursor || loading">
+              下一页<ChevronRight />
+            </button>
           </div>
         </template>
         <Manage

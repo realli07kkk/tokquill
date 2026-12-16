@@ -86,15 +86,22 @@ const api = {
       }
       case 'recent':
         return {
-          rows: Array.from({ length: 50 }, (_, i) => ({
+          rows: Array.from({ length: empty ? 0 : r.filter.cursor ? 14 : 50 }, (_, i) => ({
             agent_id: agents[i % 2].agent_id,
-            at_ms: String(Date.now() - i * 360000),
-            model: 'test-model',
-            total: '112',
+            at_ms: String(Date.now() - (i + (r.filter.cursor ? 50 : 0)) * 360000),
+            model: options.has('long') ? 'example-model-'.repeat(8) : i % 2 ? 'claude-test' : 'gpt-test',
+            project_key: 'abcdef0123456789',
+            input: '10',
+            cache_read: '70',
+            cache_write: '20',
+            total: String(112 + i),
             input_total: '100',
-            output: '12',
+            output: String(12 + i),
+            latency_ms: i % 2 ? null : String(i),
           })),
-          next_cursor: r.filter.cursor ? '' : 'next',
+          next_cursor: r.filter.cursor || empty ? '' : 'next',
+          truncated: options.has('archived'),
+          retained_from: day(-29),
         }
       case 'settings':
         return { workspace: '/example', config: { agents: {} } }
