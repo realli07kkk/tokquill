@@ -164,10 +164,13 @@ func (s Store) Interval(digest string, n int) error {
 
 // 空目录集合表示禁用，保留旧目录供用户再次确认。
 func (s Store) Configure(id, fp string, paths []string) error {
+	return s.UpdateRoots(id, fp, paths, "", false)
+}
+func (s Store) UpdateRoots(id, fp string, paths []string, digest string, allowShared bool) error {
 	if !core.AgentID(id) {
 		return core.Invalid
 	}
-	return s.edit("", func(c *Settings) error {
+	return s.edit(digest, func(c *Settings) error {
 		a := c.Agents[id]
 		a.Enabled = len(paths) > 0
 		if a.Enabled {
@@ -182,6 +185,10 @@ func (s Store) Configure(id, fp string, paths []string) error {
 					return core.Denied
 				}
 				p = platform.Canonical(p)
+				work, host := platform.Canonical(s.Work), platform.Canonical(s.Host)
+				if platform.Within(p, work) || platform.Within(filepath.Join(work, "logs"), p) || platform.Within(p, host) || platform.Within(host, p) {
+					return core.Code("ROOT_OVERLAP")
+				}
 				if slices.ContainsFunc(a.Roots, func(x core.Root) bool { return x.Path == p }) {
 					return core.Code("ROOT_OVERLAP")
 				}
@@ -198,7 +205,7 @@ func (s Store) Configure(id, fp string, paths []string) error {
 		if a.Enabled {
 			for _, r := range a.Roots {
 				for k, g := range c.Agents {
-					if !g.Enabled {
+					if !g.Enabled || (allowShared && k != id) {
 						continue
 					}
 					for _, x := range g.Roots {

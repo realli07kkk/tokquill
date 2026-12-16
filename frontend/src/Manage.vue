@@ -52,6 +52,7 @@ const settings = ref<Settings>(),
   plugin = ref<Plugin>(),
   selected = ref<Agent>(),
   paths = ref<string[]>([])
+const shared = ref(false)
 const step = ref(''),
   path = ref(''),
   saving = ref(false),
@@ -91,6 +92,7 @@ async function choose() {
   }
 }
 async function open(op: string, a?: Agent) {
+  shared.value = false
   selected.value = a
   step.value = op
   try {
@@ -123,7 +125,13 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
     await props.api.call(op, {
       agent_id: id,
       roots: op === 'enable' ? paths.value : null,
-      digest: digest.value,
+      digest:
+        op === 'interval'
+          ? digest.value
+          : op === 'enable'
+            ? settings.value?.config.digest
+            : props.status.digest,
+      allow_shared_root: op === 'enable' && shared.value,
       interval: op === 'interval' ? seconds.value : 0,
       path: op === 'trust' ? path.value : '',
       fingerprint: op === 'trust' ? plugin.value!.fingerprint : '',
@@ -326,6 +334,10 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
           </button>
         </div>
         <button @click="choose"><Plus />添加目录</button>
+        <label class="shared"
+          ><input type="checkbox" v-model="shared" />允许与其他 Agent
+          共用目录，可能重复统计同一份用量</label
+        >
       </template>
       <p v-else-if="step === 'revoke'">
         停止执行 {{ selected?.name }} 并撤销该用户所有工作区的授权。保留历史用量、原始文件和安装副本。

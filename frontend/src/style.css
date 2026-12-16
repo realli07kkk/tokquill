@@ -867,3 +867,16 @@ code {
 .bar.partial {
   background: repeating-linear-gradient(45deg, var(--bar) 0 4px, var(--lightbar) 4px 7px);
 }
+
+.shared {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 12px;
+}
+.shared input {
+  height: auto;
+  accent-color: var(--accent);
+}

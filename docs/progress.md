@@ -84,3 +84,7 @@ Apple M2 Pro / 16 GiB / macOS arm64，生产构建，合成 Claude Code 终态�
 ### 未知格式边界
 
 TestStopBeforeUnsupported 先复现有效前缀和错误行处于同一批时前缀未保存。现在先提交确认过的前缀，游标停在未识别行，下次不重算前缀。非法 UTF-8 同样停止。
+
+### 目录冲突回归
+
+配置单测覆盖跨 Agent 显式授权、旧摘要拒绝、宿主和工作区路径别名保护。同步生成 Wails 接口并通过 TypeScript 类型检查及生产构建。

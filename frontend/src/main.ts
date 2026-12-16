@@ -20,6 +20,7 @@ const api: Backend = {
       interval: 0,
       digest: '',
       replay: false,
+      allow_shared_root: false,
       filter: {
         from: '',
         to: '',

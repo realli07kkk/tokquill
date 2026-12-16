@@ -65,3 +65,26 @@ func TestInvalidAndLock(t *testing.T) {
 		t.Fatal("overlap scan")
 	}
 }
+
+func TestExplicitSharing(t *testing.T) {
+	s := Store{t.TempDir(), t.TempDir()}
+	root := t.TempDir()
+	if e := s.Configure("builtin.codex", "", []string{root}); e != nil {
+		t.Fatal(e)
+	}
+	cfg, _ := s.Load()
+	if e := s.UpdateRoots("builtin.claude-code", "", []string{root}, cfg.Digest, false); e != core.Code("ROOT_OVERLAP") {
+		t.Fatal(e)
+	}
+	if e := s.UpdateRoots("builtin.claude-code", "", []string{root}, cfg.Digest, true); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.UpdateRoots("builtin.codex", "", nil, cfg.Digest, false); e != core.Code("CONFIG_CHANGED") {
+		t.Fatal("lost write", e)
+	}
+	for _, path := range []string{s.Work, s.Host} {
+		if s.UpdateRoots("builtin.test", "", []string{path}, "", true) == nil {
+			t.Fatal("workspace self scan")
+		}
+	}
+}

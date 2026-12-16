@@ -12,6 +12,7 @@ export interface Request {
     "path": string;
     "roots": string[] | null;
     "root_id": string;
+    "allow_shared_root": boolean;
     "replay": boolean;
     "fingerprint": string;
     "digest": string;

@@ -23,3 +23,7 @@ Go 1.27 的 CLI 在创建 Wails 窗口前分流。Vue 3 桌面和 CLI 复用 ser
 [SQLite v1](../internal/storage/001.sql) 使用独立读写池和 WAL。写侧 IMMEDIATE，读侧 mode=ro 和 query_only，启动检查应用号、版本、完整 DDL 与连接 PRAGMA。只读命令不建库。批次条件更新需同时命中作用域、代际、旧位置和 rev。事实指纹是规范化后的 [at_ms,project_key,model,link_key,input,cache_read,cache_write,output,input_total] 紧凑 JSON 的 SHA-256。
 
 [归档](../internal/storage/archive.sql) 在同一事务写入日总表与项目模型明细桶、标记永久墓碑、删除已汇总明细并清理未认领时延。增加单行 cleanup 保存清理结果。归档后重放不恢复明细。
+
+### 共享目录
+
+同一 Agent 的根目录不得重复或嵌套。跨 Agent 默认也拒绝重叠，只有选择目录时勾选共享，或 CLI 明确指定 --allow-shared-root 才放行。跨 Agent 的同一份用量无法自动去重。工作区自身、诊断日志和宿主信任目录受保护。桌面编辑目录时提交上次读到的配置摘要，拒绝覆盖并发修改。

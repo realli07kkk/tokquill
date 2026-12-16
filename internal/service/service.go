@@ -31,6 +31,7 @@ type Request struct {
 	Path        string         `json:"path"`
 	Paths       []string       `json:"roots"`
 	Root        string         `json:"root_id"`
+	AllowShared bool           `json:"allow_shared_root"`
 	Replay      bool           `json:"replay"`
 	Fingerprint string         `json:"fingerprint"`
 	Digest      string         `json:"digest"`
@@ -197,7 +198,7 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		} else {
 			r.Paths = nil
 		}
-		if e = s.Config.Configure(r.ID, t.Installed[r.ID], r.Paths); e != nil {
+		if e = s.Config.UpdateRoots(r.ID, t.Installed[r.ID], r.Paths, r.Digest, r.AllowShared); e != nil {
 			return nil, e
 		}
 		return map[string]any{"agent_id": r.ID, "enabled": r.Op == "enable"}, nil

@@ -34,7 +34,7 @@ export type Status = {
 }
 export type Settings = {
   workspace: string
-  config: { agents: Record<string, { roots: { id: string; path: string }[] }> }
+  config: { digest: string; agents: Record<string, { roots: { id: string; path: string }[] }> }
 }
 export type Plugin = {
   agent_id: string

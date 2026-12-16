@@ -20,7 +20,7 @@ const Usage = `TokQuill  本地 Agent 用量统计
 tokquill [--workspace DIR] [--json] [命令]
 
   status | agents | plugins list
-  agents enable ID --root DIR [--root DIR ...]
+  agents enable ID --root DIR [--root DIR ...] [--allow-shared-root]
   agents disable ID
   plugins inspect DIR
   plugins trust DIR --fingerprint SHA256
@@ -93,6 +93,7 @@ func Parse(args []string) (r service.Request, err error) {
 		case "agents enable", "agents disable", "plugins revoke":
 			r.ID = args[1]
 			if args[0] == "enable" {
+				f.BoolVar(&r.AllowShared, "allow-shared-root", false, "")
 				f.Func("root", "", func(v string) error { r.Paths = append(r.Paths, v); return nil })
 			}
 		default:
