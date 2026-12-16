@@ -62,7 +62,7 @@ type Status struct {
 }
 
 func (s *Service) adapter(id string, t config.Trust) (agent.Adapter, error) {
-	if a := s.Registry[id]; a != nil {
+	if a := s.Registry.Get(id).Adapter; a != nil {
 		return a, nil
 	}
 	return external.Installed(s.Config.Host, id, t.Installed[id])
@@ -92,7 +92,7 @@ func (s *Service) status(ctx context.Context, d *storage.DB) (Status, error) {
 		}
 	}
 	ids := map[string]bool{}
-	for id := range s.Registry {
+	for id := range s.Registry.IDs() {
 		ids[id] = true
 	}
 	for id := range c.Agents {
@@ -110,17 +110,12 @@ func (s *Service) status(ctx context.Context, d *storage.DB) (Status, error) {
 		cfg := c.Agents[id]
 		origin, _, _ := strings.Cut(id, ".")
 		a := Agent{ID: id, Name: id, Origin: origin, Enabled: cfg.Enabled, Roots: len(cfg.Roots), Authorized: s.Config.Allowed(t, id, cfg)}
-		if b := s.Registry[id]; b != nil {
+		if b := s.Registry.Get(id); b.Adapter != nil {
 			a.Trusted = true
-			a.Version = b.Descriptor().Version
-			if id == "builtin.codex" {
-				a.Name = "Codex"
-			} else if id == "builtin.claude-code" {
-				a.Name = "Claude Code"
-			}
+			a.Version = b.Adapter.Descriptor().Version
+			a.Name = b.Name
 		} else if fp := t.Installed[id]; fp != "" {
-			path := filepath.Join(s.Config.Host, "plugins", id, fp, "plugin.json")
-			if m, ok := external.Metadata(path); ok && m.ID == id {
+			if m, ok := external.Metadata(s.Config.Host, id, fp); ok {
 				a.Name = m.Name
 				a.Version = m.Version
 				a.Trusted = true

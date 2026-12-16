@@ -7,10 +7,17 @@ import (
 )
 
 func Registry() agent.Registry {
-	r := agent.Registry{}
-	for _, a := range []agent.Adapter{codex.Adapter(), claude.Adapter()} {
-		if e := r.Add(a); e != nil {
-			panic("duplicate builtin")
+	var r agent.Registry
+	for _, item := range []agent.Registration{
+		{Adapter: codex.Adapter(), Name: "Codex", Dirs: agent.Directories{
+			Darwin: ".codex/sessions", Windows: ".codex/sessions", BaseEnv: "CODEX_HOME",
+		}},
+		{Adapter: claude.Adapter(), Name: "Claude Code", Dirs: agent.Directories{
+			Darwin: ".claude/projects", Windows: ".claude/projects", BaseEnv: "CLAUDE_CONFIG_DIR",
+		}},
+	} {
+		if e := r.Add(item); e != nil {
+			panic("invalid builtin registration")
 		}
 	}
 	return r

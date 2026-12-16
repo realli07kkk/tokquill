@@ -29,7 +29,11 @@ func (s slow) Scan(ctx context.Context, r core.Root, sink agent.Sink) error {
 }
 func TestProgressCancel(t *testing.T) {
 	a := slow{make(chan struct{})}
-	s := &service.Service{Config: config.Store{Work: t.TempDir(), Host: t.TempDir()}, Now: time.Now, Registry: agent.Registry{"builtin.slow": a}}
+	var registry agent.Registry
+	if err := registry.Add(agent.Registration{Adapter: a, Name: "Test", Dirs: agent.Directories{Darwin: ".test/logs", Windows: ".test/logs"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := &service.Service{Config: config.Store{Work: t.TempDir(), Host: t.TempDir()}, Now: time.Now, Registry: registry}
 	if e := s.Config.Configure("builtin.slow", "", []string{t.TempDir()}); e != nil {
 		t.Fatal(e)
 	}

@@ -5,9 +5,11 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/core"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,26 +23,34 @@ var messageData []byte
 type offline struct{}
 
 func (offline) Load(string) (any, error) { return nil, core.Protocol }
-func compile(raw []byte) *jsonschema.Schema {
+func compile(raw []byte, optional string) *jsonschema.Schema {
 	c := jsonschema.NewCompiler()
 	c.UseLoader(offline{})
-	var doc any
+	var doc map[string]any
 	const uri = "urn:tokquill:contract"
-	if json.Unmarshal(raw, &doc) != nil || c.AddResource(uri, doc) != nil {
+	if json.Unmarshal(raw, &doc) != nil {
+		panic("invalid embedded contract")
+	}
+	if optional != "" {
+		doc["required"] = slices.DeleteFunc(doc["required"].([]any), func(v any) bool { return v == optional })
+	}
+	if c.AddResource(uri, doc) != nil {
 		panic("invalid embedded contract")
 	}
 	return c.MustCompile(uri)
 }
 
-var manifest = compile(manifestData)
-var message = compile(messageData)
+var manifest = compile(manifestData, "")
+var installedManifest = compile(manifestData, "default_dir")
+var message = compile(messageData, "")
 
 type Manifest struct {
 	core.Descriptor
-	Name     string `json:"display_name"`
-	Platform string `json:"platform"`
-	Entry    string `json:"entry"`
-	SHA      string `json:"entry_sha256"`
+	Name       string `json:"display_name"`
+	DefaultDir string `json:"default_dir,omitempty"`
+	Platform   string `json:"platform"`
+	Entry      string `json:"entry"`
+	SHA        string `json:"entry_sha256"`
 }
 type Frame struct {
 	Type string `json:"type"`
@@ -50,9 +60,24 @@ type Frame struct {
 	core.Batch
 }
 
-func DecodeManifest(raw []byte) (m Manifest, err error) {
-	err = decode(raw, 16384, manifest, &m)
-	return
+func DecodeManifest(raw []byte) (Manifest, error) {
+	return decodeManifest(raw, manifest)
+}
+
+// 仅对已受信的旧副本兼容缺少 default_dir 的清单，不能用于新注册。
+func DecodeInstalledManifest(raw []byte) (Manifest, error) {
+	return decodeManifest(raw, installedManifest)
+}
+
+func decodeManifest(raw []byte, schema *jsonschema.Schema) (Manifest, error) {
+	var m Manifest
+	if err := decode(raw, 16384, schema, &m); err != nil {
+		return Manifest{}, err
+	}
+	if m.DefaultDir != "" && !agent.ValidDirectory(m.DefaultDir) {
+		return Manifest{}, core.Protocol
+	}
+	return m, nil
 }
 func DecodeFrame(raw []byte) (f Frame, err error) {
 	err = decode(raw, (1<<20)-1, message, &f)

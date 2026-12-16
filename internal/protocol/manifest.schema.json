@@ -11,6 +11,7 @@
     "identity_version",
     "state_version",
     "display_name",
+    "default_dir",
     "platform",
     "entry",
     "entry_sha256"
@@ -45,6 +46,13 @@
       "minLength": 1,
       "maxLength": 64,
       "pattern": "^[^\u0000-\u001f\u007f]+$"
+    },
+    "default_dir": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "description": "当前目标平台下相对用户主目录的日志子目录，使用 / 分隔",
+      "pattern": "^[^/\\\\:<>\"|?*$%~\u0000-\u001f\u007f]+(/[^/\\\\:<>\"|?*$%~\u0000-\u001f\u007f]+)*$"
     },
     "platform": {
       "type": "string",

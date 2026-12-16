@@ -28,3 +28,13 @@
 | --- | --- | --- |
 | 无参数 | 保持 ad hoc，环境中已有身份变量时也不改用证书 | 用于日常构建检查 |
 | `--local` | 参考应用和显式指纹两种选择方式均通过，逐架构校验证书，拒绝缺失身份、临时身份和非空输出目录 | 仅在本机开发证书上验证，未公证。Intel 切片只做构建与签名校验 |
+
+## Agent 默认目录
+
+| 来源 | macOS | Windows | 可选配置根 |
+| --- | --- | --- | --- |
+| Codex | `~/.codex/sessions` | `%USERPROFILE%\.codex\sessions` | `CODEX_HOME` 下的 `sessions` |
+| Claude Code | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | `CLAUDE_CONFIG_DIR` 下的 `projects` |
+| 自定义插件 | 用户主目录下的 `default_dir` | 用户配置文件目录下的 `default_dir` | 由目标平台清单声明 |
+
+主目录由宿主获取。只有进程可见的绝对本地配置根才有效，设置了相对或远程根时请手动选目录。Codex 的 `archived_sessions` 可另行添加。以上为目录解析约定，真实客户端日志兼容性仍按各来源的实验性范围判断。

@@ -26,7 +26,7 @@ type packet struct {
 }
 
 func (p Package) Scan(ctx context.Context, r core.Root, s agent.Sink) error {
-	check, e := Inspect(filepath.Dir(p.path))
+	check, e := inspect(filepath.Dir(p.path), protocol.DecodeInstalledManifest)
 	if e != nil || check.Fingerprint != p.Fingerprint || check.Signature != p.Signature {
 		return core.Untrusted
 	}

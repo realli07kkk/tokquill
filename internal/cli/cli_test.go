@@ -66,7 +66,11 @@ func TestCLIHelper(t *testing.T) {
 		return
 	}
 	now := func() time.Time { return time.UnixMilli(1735776000000) }
-	os.Exit(Run(context.Background(), os.Args[3:], os.Stdout, os.Stderr, agent.Registry{"builtin.toy": toy{}}, nil, now))
+	var registry agent.Registry
+	if err := registry.Add(agent.Registration{Adapter: toy{}, Name: "Test", Dirs: agent.Directories{Darwin: ".test/logs", Windows: ".test/logs"}}); err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(Run(context.Background(), os.Args[3:], os.Stdout, os.Stderr, registry, nil, now))
 }
 func TestTwoPaths(t *testing.T) {
 	base := t.TempDir()

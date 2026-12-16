@@ -6,6 +6,7 @@
   "identity_version": 1,
   "state_version": 1,
   "display_name": "Toy Usage",
+  "default_dir": ".toy/logs",
   "platform": "darwin-arm64",
   "entry": "toy",
   "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"

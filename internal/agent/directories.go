@@ -1,0 +1,66 @@
+package agent
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unicode"
+)
+
+// 路径以用户主目录为基准，声明统一使用 /。仅内置来源可指定配置根环境变量。
+type Directories struct {
+	Darwin, Windows string
+	BaseEnv         string
+}
+
+func ValidDirectory(dir string) bool {
+	if !fs.ValidPath(dir) || dir == "." || len(dir) > 240 || strings.ContainsAny(dir, "\\:<>\"|?*$%~") || strings.IndexFunc(dir, unicode.IsControl) >= 0 {
+		return false
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		if strings.TrimSpace(part) != part || strings.HasSuffix(part, ".") {
+			return false
+		}
+	}
+	return true
+}
+
+func (d Directories) valid() bool {
+	return ValidDirectory(d.Darwin) && ValidDirectory(d.Windows) &&
+		(d.BaseEnv == "" || strings.Contains(d.Darwin, "/") && strings.Contains(d.Windows, "/"))
+}
+
+func (d Directories) relative(goos string) string {
+	switch goos {
+	case "darwin":
+		return d.Darwin
+	case "windows":
+		return d.Windows
+	}
+	return ""
+}
+
+// Resolve 只拼接路径。不存在或无法访问的目录留到用户明确授权时检查。
+func (d Directories) Resolve() string {
+	dir := d.relative(runtime.GOOS)
+	if !ValidDirectory(dir) {
+		return ""
+	}
+	base, _ := os.UserHomeDir()
+	if d.BaseEnv != "" {
+		if override := os.Getenv(d.BaseEnv); override != "" {
+			base = override
+			_, dir, _ = strings.Cut(dir, "/")
+		}
+	}
+	if !filepath.IsAbs(base) || strings.HasPrefix(filepath.ToSlash(base), "//") || strings.ContainsAny(base, "\x00\r\n") {
+		return ""
+	}
+	local, err := filepath.Localize(dir)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(base, local)
+}

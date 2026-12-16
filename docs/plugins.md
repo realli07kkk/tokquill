@@ -44,3 +44,9 @@ tokquill plugins revoke custom.example.toy
 ## 限制
 
 握手 5 秒，空闲 30 秒，单次进程预算 15 分钟，结束宽限 2 秒。遵循每次提交等待确认的顺序。出现未知结构、身份冲突、状态不兼容或崩溃时，先根据受控错误码修正插件。禁止在状态数组、model 或诊断中编码原始内容。宿主检查格式和已知敏感模式，无法识别所有伪装在合法字段中的内容。
+
+## 默认目录声明
+
+新注册的插件须在每个目标平台的 `plugin.json` 中声明 `default_dir`，例如[示例清单](../testdata/manifest.example.json)中的 `.toy/logs`。这是相对当前用户主目录的单个日志子目录。按目标平台分别打包，macOS 可用 `Library/Application Support/Example/logs`，Windows 可用 `AppData/Local/Example/logs`，清单内统一用 `/`。禁止绝对路径、盘符、空段、点段、反斜杠、环境变量和用户主目录本身。不要填写真实用户名。
+
+声明属于清单指纹，不进入 ready 握手。仅信任插件不会授权或扫描。已安装的旧清单可以继续使用原有授权或手动选目录。重新导入前须补齐声明，重新计算指纹并确认信任。

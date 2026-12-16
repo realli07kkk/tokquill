@@ -41,7 +41,11 @@ func native(path string) bool {
 	defer p.Close()
 	return p.Type == macho.TypeExec && (runtime.GOARCH == "arm64" && p.Cpu == macho.CpuArm64 || runtime.GOARCH == "amd64" && p.Cpu == macho.CpuAmd64)
 }
-func Inspect(dir string) (p Package, err error) {
+func Inspect(dir string) (Package, error) {
+	return inspect(dir, protocol.DecodeManifest)
+}
+
+func inspect(dir string, decode func([]byte) (protocol.Manifest, error)) (p Package, err error) {
 	defer func() {
 		if recover() != nil {
 			p = Package{}
@@ -64,7 +68,7 @@ func Inspect(dir string) (p Package, err error) {
 	if e != nil {
 		return p, core.Untrusted
 	}
-	m, e := protocol.DecodeManifest(raw)
+	m, e := decode(raw)
 	if e != nil || m.Platform != runtime.GOOS+"-"+runtime.GOARCH || strings.HasSuffix(m.Entry, ".exe") != (runtime.GOOS == "windows") || !filepath.IsLocal(m.Entry) {
 		return p, core.Untrusted
 	}
@@ -96,7 +100,7 @@ func Installed(host, id, fp string) (Package, error) {
 	if platform.Canonical(dir) != dir {
 		return Package{}, core.Untrusted
 	}
-	p, e := Inspect(dir)
+	p, e := inspect(dir, protocol.DecodeInstalledManifest)
 	if e != nil || p.ID != id || p.Fingerprint != fp {
 		return Package{}, core.Untrusted
 	}
@@ -149,11 +153,17 @@ func Install(host, dir, fp string) (Package, error) {
 }
 
 // Metadata 只用于列出登记的清单。每次执行前仍须完整复核二进制。
-func Metadata(path string) (protocol.Manifest, bool) {
+func Metadata(host, id, fp string) (protocol.Manifest, bool) {
+	path := filepath.Join(host, "plugins", id, fp, "plugin.json")
 	b, e := platform.Read(path, 16384)
 	if e != nil {
 		return protocol.Manifest{}, false
 	}
-	m, e := protocol.DecodeManifest(b)
-	return m, e == nil
+	m, e := protocol.DecodeInstalledManifest(b)
+	if e != nil || m.ID != id || m.Platform != runtime.GOOS+"-"+runtime.GOARCH {
+		return protocol.Manifest{}, false
+	}
+	// 即使只读取展示信息，也不接受清单中被替换的默认目录。
+	digest, e := hex.DecodeString(m.SHA)
+	return m, e == nil && core.Hash(append(append(b, 0), digest...)) == fp
 }
