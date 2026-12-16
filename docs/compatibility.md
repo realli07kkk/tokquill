@@ -11,3 +11,9 @@
 ## Claude Code · experimental
 
 建议 ~/.claude/projects，递归覆盖主会话和子目录。参考 [会话存储](https://code.claude.com/docs/en/how-claude-code-works) 和 [缓存语义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。以 requestId 和 message.id 摘要标识尝试和响应，只有明确终态才计入。无终态、缺身份、无法识别的记录保守降级，可能少计。输入、缓存读、缓存创建分别累计。同一身份不同事实拒绝覆盖。未获真实客户端版本证据，公开 API 不保证 JSONL 结构。
+
+## 桌面显示与操作
+
+| 范围 | 合成验证 | 限制 |
+| --- | --- | --- |
+| 通用外框 | Chromium 浅深色、系统字体、键盘导航、日期范围、主题恢复 | 模拟视口不代表 Windows WebView2 真机。系统级快捷键和菜单以平台实测为准 |

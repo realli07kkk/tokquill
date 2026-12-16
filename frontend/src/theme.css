@@ -1,0 +1,78 @@
+/* 界面色板。蓝色用于操作、选中和用量图，异常另用带文字提示的语义色。 */
+:root {
+  --primary: #0066cc;
+  --primary-focus: #0071e3;
+  --primary-on-dark: #2997ff;
+  --white: #ffffff;
+  --parchment: #f5f5f7;
+  --pearl: #fafafc;
+  --ink: #1d1d1f;
+  --ink-80: #333333;
+  --ink-48: #7a7a7a;
+  --body-on-dark: #cccccc;
+  --tile-1: #272729;
+  --tile-2: #2a2a2c;
+  --tile-3: #252527;
+  --divider-soft: #f0f0f0;
+  --hairline: #e0e0e0;
+  --chip: #d2d2d7;
+  --scrim: rgb(0 0 0 / 28%);
+  --error: #b42320;
+  --caution: #875000;
+  --error-dark: #ff9991;
+  --caution-dark: #ffc473;
+
+  --radius: 6px;
+  --control: 30px;
+  --caption: 0.75rem;
+  --body: 0.8125rem;
+  --label: 0.875rem;
+  --heading: 1.0625rem;
+}
+
+.shell {
+  color-scheme: light;
+  --canvas: var(--white);
+  --sidebar: var(--parchment);
+  --surface: var(--pearl);
+  --raised: var(--white);
+  --text: var(--ink);
+  --muted: rgb(29 29 31 / 69%);
+  --subtle: var(--ink-48);
+  --rule: var(--divider-soft);
+  --line: var(--hairline);
+  --border: var(--chip);
+  --hover: rgb(29 29 31 / 5%);
+  --pressed: rgb(29 29 31 / 11%);
+  --accent: var(--primary);
+  --selection: rgb(0 102 204 / 10%);
+  --highlight: rgb(0 102 204 / 22%);
+  --focus: var(--primary-focus);
+  --amber: var(--caution);
+  --warn: rgb(135 80 0 / 7%);
+  --danger: var(--error);
+  --failure: rgb(180 35 32 / 7%);
+}
+.shell.dark {
+  color-scheme: dark;
+  --canvas: var(--ink);
+  --sidebar: var(--tile-3);
+  --surface: var(--tile-1);
+  --raised: var(--tile-2);
+  --text: var(--white);
+  --muted: rgb(204 204 204 / 85%);
+  --subtle: var(--body-on-dark);
+  --rule: rgb(255 255 255 / 8%);
+  --line: rgb(255 255 255 / 12%);
+  --border: rgb(255 255 255 / 21%);
+  --hover: rgb(255 255 255 / 7%);
+  --pressed: rgb(255 255 255 / 13%);
+  --accent: var(--primary-on-dark);
+  --selection: rgb(41 151 255 / 15%);
+  --highlight: rgb(41 151 255 / 32%);
+  --focus: var(--primary-on-dark);
+  --amber: var(--caution-dark);
+  --warn: rgb(255 196 115 / 9%);
+  --danger: var(--error-dark);
+  --failure: rgb(255 153 145 / 9%);
+}

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
-  LayoutDashboard,
+  ChartNoAxesColumn,
   Blocks,
   History,
   Settings2,
@@ -10,7 +10,7 @@ import {
   RefreshCw,
   ShieldCheck,
   ChevronRight,
-  CalendarDays,
+  Square,
   X,
   AlertTriangle,
   Feather,
@@ -36,13 +36,22 @@ import {
   type Page,
   type Bucket,
 } from './data'
+import Segments from './Segments.vue'
 import Manage from './Manage.vue'
 import HistoryTable from './HistoryTable.vue'
 import './style.css'
 
 const props = defineProps<{ api: Backend }>()
 const pages = ['总览', 'Agent', '历史', '设置']
-const icons = [LayoutDashboard, Blocks, History, Settings2]
+const icons = [ChartNoAxesColumn, Blocks, History, Settings2]
+const ranges = [
+  { value: 1, label: '今日' },
+  { value: 7, label: '近 7 天' },
+  { value: 30, label: '近 30 天' },
+  { value: 0, label: '自定义' },
+]
+const mod = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+'
+const content = ref<HTMLElement>()
 const page = ref(0),
   mode = ref(localStorage.getItem('theme') ?? 'auto')
 const system = matchMedia('(prefers-color-scheme: dark)')
@@ -67,6 +76,10 @@ const filters = ref({ agent: '', project: '', model: '' })
 const start = ref(day()),
   end = ref(day()),
   span = ref(1)
+const hasFilters = computed(() => page.value === 0 || page.value === 2)
+const invalidRange = computed(
+  () => hasFilters.value && (!start.value || !end.value || start.value > end.value),
+)
 const cursor = ref(''),
   previous = ref<string[]>([])
 const active = computed(() => status.value?.agents.filter((a) => a.enabled) ?? [])
@@ -102,6 +115,17 @@ const peak = computed(() =>
 )
 const enabled = computed(() => active.value.some((a) => a.authorized))
 const empty = computed(() => summary.value?.event_count === '0')
+const firstRun = computed(
+  () =>
+    page.value === 0 &&
+    span.value === 1 &&
+    empty.value &&
+    !active.value.length &&
+    !daily.value?.groups.length &&
+    !status.value?.scans.length &&
+    !filters.value.agent && !filters.value.project && !filters.value.model,
+)
+const queryError = ref('')
 const errorText = (err: unknown) => {
   const e = err as { message?: string; code?: string }
   return e?.code ? e.message + ' · ' + e.code : '无法连接本地服务'
@@ -144,15 +168,14 @@ function back() {
 
 async function refresh() {
   const gen = ++generation
-  if (!start.value || !end.value || start.value > end.value) {
+  if (invalidRange.value) {
     loading.value = false
-    warning.value = '请选择有效的日期范围'
     return
   }
   const f = {
     ...filters.value,
     from: start.value,
-    to: day(1, end.value),
+    to: hasFilters.value ? day(1, end.value) : '',
     group_by: group.value,
     cursor: cursor.value,
     limit: 50,
@@ -176,8 +199,9 @@ async function refresh() {
       if (gen !== generation) return
       recent.value = p
     }
+    queryError.value = ''
   } catch (err) {
-    if (gen === generation) warning.value = errorText(err)
+    if (gen === generation) queryError.value = errorText(err)
   } finally {
     if (gen === generation) loading.value = false
   }
@@ -242,9 +266,33 @@ async function changed(id?: string) {
   schedule()
   if (id) await scan(id)
 }
+function shortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
+  const target = event.target
+  if (
+    target instanceof HTMLElement &&
+    target.matches('input:not([type=radio]), select, textarea, [contenteditable]')
+  ) return
+  if (event.key === 'Escape') {
+    if (warning.value) warning.value = ''
+    else if (notice.value) notice.value = ''
+    return
+  }
+  if (event.altKey || event.shiftKey || !(mod === '⌘' ? event.metaKey : event.ctrlKey)) return
+  if (/^[1-4]$/.test(event.key) || event.key === ',') {
+    page.value = event.key === ',' ? 3 : Number(event.key) - 1
+    document.querySelector<HTMLButtonElement>(`nav button[data-page="${page.value}"]`)?.focus()
+  } else if (event.key.toLowerCase() === 'r') {
+    if (!event.repeat && enabled.value && !scanning.value) void scan()
+  } else return
+  event.preventDefault()
+}
+
 watch([start, end, filters, page], resetPage)
+watch(page, () => content.value?.scrollTo(0, 0))
 watch([page, start, end, span, filters, group, cursor], () => {
   warning.value = ''
+  queryError.value = ''
   loading.value = true
   recent.value = undefined
   summary.value = undefined
@@ -252,6 +300,7 @@ watch([page, start, end, span, filters, group, cursor], () => {
   void refresh()
 })
 onMounted(async () => {
+  window.addEventListener('keydown', shortcut)
   system.addEventListener('change', themeChanged)
   await refresh()
   if (enabled.value) void scan('', false, true)
@@ -260,6 +309,7 @@ onMounted(async () => {
 onUnmounted(() => {
   clearTimeout(timer)
   clearTimeout(msgTimer)
+  window.removeEventListener('keydown', shortcut)
   system.removeEventListener('change', themeChanged)
 })
 </script>
@@ -267,112 +317,93 @@ onUnmounted(() => {
 <template>
   <div class="shell" :class="{ dark }">
     <aside>
-      <div class="brand">
-        <span class="mark"><Feather :size="24" /></span>TokQuill
-      </div>
-      <nav>
+      <div class="brand" title="TokQuill"><Feather aria-hidden="true" />TokQuill</div>
+      <nav aria-label="主导航">
         <button
           v-for="(p, i) in pages"
           :key="p"
+          :data-page="i"
+          :title="p + '  ' + mod + (i === 3 ? ',' : i + 1)"
           :aria-current="page === i ? 'page' : undefined"
           @click="page = i"
         >
-          <component :is="icons[i]" />{{ p
-          }}<span v-if="i === 1 && active.length" class="count">{{ active.length }}</span>
+          <component :is="icons[i]" />{{ p }}
         </button>
       </nav>
-      <div class="sidebottom">
-        <div class="local"><ShieldCheck /> 仅限本机</div>
-        <div class="muted small">{{ active.length }} 个来源已启用</div>
-        <div class="muted small">v{{ status?.version ?? '0.1.0' }}</div>
+      <button
+        class="icon theme"
+        :aria-label="dark ? '切换浅色' : '切换深色'"
+        :title="dark ? '切换浅色' : '切换深色'"
+        @click="mode = dark ? 'light' : 'dark'"
+      >
+        <Sun v-if="dark" /><Moon v-else />
+      </button>
+      <div class="local" :title="status && 'TokQuill v' + status.version">
+        <ShieldCheck />仅限本机
       </div>
     </aside>
     <main>
       <header>
         <h1>{{ pages[page] }}</h1>
-        <div class="grow"></div>
-        <span class="state"
-          ><i
-            :class="{
-              on: last && status?.coverage === 'complete',
-              warn: status?.coverage === 'partial',
-            }"
-          ></i>
-          {{
-            scanning
-              ? '扫描中 · 已新增 ' + number(committed) + ' 条'
-              : last
-                ? '上次成功 ' + time(String(last)) + ' UTC'
-                : enabled
-                  ? '等待扫描'
-                  : '尚未启用来源'
-          }}
-        </span>
-        <button
-          class="icon"
-          :aria-label="dark ? '切换浅色' : '切换深色'"
-          :title="dark ? '切换浅色' : '切换深色'"
-          @click="mode = dark ? 'light' : 'dark'"
-        >
-          <Sun v-if="dark" /><Moon v-else />
-        </button>
-        <button v-if="scanning" @click="cancelScan">停止扫描</button>
-        <button v-else class="primary" @click="enabled ? scan() : (page = 1)">
-          <RefreshCw v-if="enabled" :class="{ spin: scanning }" /><Blocks v-else />{{
-            enabled ? '重新扫描' : '配置来源'
-          }}
-        </button>
-      </header>
-      <section class="content">
-        <div v-if="warning" role="alert" class="alert">
-          <AlertTriangle />{{ warning
-          }}<button class="icon" aria-label="关闭提示" @click="warning = ''"><X /></button>
-        </div>
-        <div v-else-if="status?.coverage === 'partial' && !scanning" class="alert">
-          <AlertTriangle />部分来源尚未完成扫描，统计可能不完整<button class="link" @click="page = 1">
-            查看来源
-          </button>
-        </div>
-        <div v-if="page === 0 || page === 2" class="toolbar">
-          <div class="seg">
-            <button
-              v-for="n in [1, 7, 30, 0]"
-              :key="n"
-              :class="{ selected: span === n }"
-              @click="range(n)"
-            >
-              {{ n === 1 ? '今日' : n ? '近 ' + n + ' 天' : '自定义' }}
-            </button>
+        <template v-if="hasFilters && !firstRun">
+          <Segments label="统计日期" :items="ranges" :model-value="span" @update:model-value="range" />
+          <div class="dates" :class="{ custom: !span }">
+            <template v-if="!span">
+              <input type="date" aria-label="开始日" v-model="start" :aria-invalid="invalidRange" />
+              至
+              <input type="date" aria-label="结束日" v-model="end" :aria-invalid="invalidRange" />
+            </template>
+            <template v-else>{{ start }}{{ end !== start ? ' – ' + end : '' }}</template>
+            UTC
           </div>
-          <template v-if="span === 0"
-            ><input type="date" aria-label="开始日" v-model="start" /><span>至</span
-            ><input type="date" aria-label="结束日" v-model="end"
-          /></template>
-          <span v-else class="dates"
-            ><CalendarDays />{{ start }}{{ end !== start ? ' – ' + end : '' }}</span
-          >
-          <span class="utc">UTC</span>
-          <div class="grow"></div>
-          <label class="agentselect"
-            ><select aria-label="筛选 Agent" v-model="filters.agent" @change="filters = { ...filters }">
+          <label class="agentselect">
+            <select aria-label="筛选 Agent" v-model="filters.agent" @change="filters = { ...filters }">
               <option value="">全部 Agent</option>
               <option v-for="a in status?.agents" :key="a.agent_id" :value="a.agent_id">
                 {{ a.name }}
-              </option></select
-            ><ChevronDown
-          /></label>
-        </div>
-        <div v-if="(page === 0 || page === 2) && (filters.model || filters.project)" class="chips">
-          <template v-for="k in ['model', 'project'] as const" :key="k"
-            ><button v-if="filters[k]" @click="clear(k)">
-              {{ names[k] }} · {{ label(filters[k] === '~' ? null : filters[k], k) }}<X /></button
-          ></template>
-        </div>
+              </option>
+            </select>
+            <ChevronDown />
+          </label>
+        </template>
+        <button v-if="scanning" class="action" @click="cancelScan">
+          <Square />停止扫描
+        </button>
+        <button
+          v-else-if="enabled"
+          class="action"
+          :title="'重新扫描  ' + mod + 'R'"
+          @click="scan()"
+        >
+          <RefreshCw />重新扫描
+        </button>
+        <button v-else-if="status && page !== 1 && !firstRun" class="action" @click="page = 1">
+          <Blocks />配置来源
+        </button>
+      </header>
+      <div v-if="invalidRange" role="alert" class="alert">
+        <AlertTriangle />请选择有效的日期范围，开始日不能晚于结束日。
+      </div>
+      <div v-else-if="warning || queryError" role="alert" class="alert error">
+        <AlertTriangle />{{ warning || queryError }}
+        <button v-if="!warning" class="link" @click="refresh">重试</button>
+        <button v-else class="icon" aria-label="关闭提示" @click="warning = ''"><X /></button>
+      </div>
+      <div v-else-if="status?.coverage === 'partial' && !scanning" class="alert" role="status">
+        <AlertTriangle />部分来源尚未完成扫描，统计可能不完整
+        <button v-if="page !== 1" class="link" @click="page = 1">查看来源</button>
+      </div>
+      <div v-if="hasFilters && (filters.model || filters.project)" class="chips">
+        <template v-for="k in ['model', 'project'] as const" :key="k">
+          <button v-if="filters[k]" :title="'移除' + names[k] + '筛选'" @click="clear(k)">
+            <span class="truncate">{{ names[k] }} · {{ label(filters[k] === '~' ? null : filters[k], k) }}</span>
+            <X />
+          </button>
+        </template>
+      </div>
+      <section ref="content" class="content" :aria-label="pages[page]" :aria-busy="loading">
         <template v-if="page === 0">
-          <div
-            v-if="empty && !active.length && !daily?.groups.length && !status?.scans.length"
-            class="welcome card"
-          >
+          <div v-if="firstRun" class="welcome card">
             <div class="art">
               <div class="gridpaper"></div>
               <Feather />
@@ -541,7 +572,17 @@ onUnmounted(() => {
           @flash="flash"
         />
       </section>
+      <div class="statusbar">
+        <span role="status">
+          <template v-if="scanning">
+            <RefreshCw class="spin" />扫描中，已新增 {{ number(committed) }} 条
+          </template>
+          <template v-else-if="notice">{{ notice }}</template>
+          <template v-else-if="last">上次成功扫描　{{ time(String(last)) }} UTC</template>
+          <template v-else-if="status">{{ enabled ? '等待扫描' : '尚未启用来源' }}</template>
+        </span>
+        <span v-if="active.length">{{ active.length }} 个来源已启用</span>
+      </div>
     </main>
-    <div class="toast" role="status" v-if="notice">{{ notice }}</div>
   </div>
 </template>
