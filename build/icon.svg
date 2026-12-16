@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs><linearGradient id="jade" x2=".85" y2="1"><stop stop-color="#23bea3"/><stop offset="1" stop-color="#03584e"/></linearGradient></defs>
+  <rect x="60" y="60" width="904" height="904" rx="213" fill="url(#jade)"/>
+  <path d="M304 692 318 525 Q324 478 366 436 L527 275 A161 161 0 0 1 768 487 L722 533 H594 L654 594 L583 657 Q553 688 490 691Z" fill="#f4fffb"/>
+  <path d="M295 712 618 389" fill="none" stroke="#0d8473" stroke-width="45" stroke-linecap="round"/>
+  <path d="M224 795 436 583" fill="none" stroke="#f4fffb" stroke-width="42" stroke-linecap="round"/>
+  <path d="M426 780H773" stroke="#8ce3cc" stroke-width="35" stroke-linecap="round"/>
+</svg>

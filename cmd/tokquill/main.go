@@ -9,6 +9,7 @@ import (
 	"time"
 )
 
+var checkDesktop = func() error { return nil }
 var desktopEntry cli.Desktop
 
 func main() {

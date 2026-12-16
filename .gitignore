@@ -43,3 +43,4 @@ bin/
 *.tsbuildinfo
 /tokquill
 /usage/
+/cmd/tokquill/*_windows_*.syso

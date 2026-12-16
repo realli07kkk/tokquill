@@ -14,6 +14,9 @@ import (
 
 func init() { desktopEntry = runWindow }
 func runWindow(s *service.Service) error {
+	if e := checkDesktop(); e != nil {
+		return e
+	}
 	l, e := platform.Lock(s.Config.Work, "instance")
 	if e != nil {
 		return e

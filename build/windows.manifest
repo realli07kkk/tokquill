@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:v3="urn:schemas-microsoft-com:asm.v3">
+  <assemblyIdentity name="io.github.realli07kkk.tokquill" version="0.1.0.0" type="win32" processorArchitecture="*"/>
+  <v3:application>
+    <v3:windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2,PerMonitor</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </v3:windowsSettings>
+  </v3:application>
+  <v3:trustInfo><v3:security><v3:requestedPrivileges>
+    <v3:requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+  </v3:requestedPrivileges></v3:security></v3:trustInfo>
+</assembly>
