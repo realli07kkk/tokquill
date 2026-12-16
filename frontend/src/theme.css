@@ -46,6 +46,7 @@
   --pressed: rgb(29 29 31 / 11%);
   --accent: var(--primary);
   --selection: rgb(0 102 204 / 10%);
+  --input-bar: rgb(0 102 204 / 32%);
   --highlight: rgb(0 102 204 / 22%);
   --focus: var(--primary-focus);
   --amber: var(--caution);
@@ -69,6 +70,7 @@
   --pressed: rgb(255 255 255 / 13%);
   --accent: var(--primary-on-dark);
   --selection: rgb(41 151 255 / 15%);
+  --input-bar: rgb(41 151 255 / 42%);
   --highlight: rgb(41 151 255 / 32%);
   --focus: var(--primary-on-dark);
   --amber: var(--caution-dark);

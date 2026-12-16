@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { number, ratio, day, series, note } from '../src/data.ts'
+import { number, ratio, day, series, note, scale, windowRows, rowHeight, type Bucket } from '../src/data.ts'
 test('整数精度和缺项', () => {
   assert.equal(number('9223372036854775807'), '9,223,372,036,854,775,807')
   assert.equal(number(null), '—')
@@ -22,9 +22,22 @@ test('UTC 跨年与缺失日期', () => {
   assert.equal(days[5].bucket, undefined)
 })
 
-import { windowRows, rowHeight } from '../src/data.ts'
 test('明细只渲染可视行并覆盖末行', () => {
   assert.deepEqual(windowRows(50, 0, rowHeight * 10), { start: 0, end: 20 })
   assert.deepEqual(windowRows(50, rowHeight * 40, rowHeight * 10), { start: 35, end: 50 })
   assert.deepEqual(windowRows(2, rowHeight * 40, rowHeight * 10), { start: 0, end: 2 })
+})
+
+test('趋势轴覆盖极值，保留整数精度且不把空值当事件', () => {
+  const bucket = (sum: string | null): Bucket => ({
+    key: null,
+    event_count: '1',
+    metrics: { total: { sum, known: sum == null ? '0' : '1', quality: sum == null ? 'Unknown' : 'Complete' } },
+  })
+  assert.equal(scale([]).ceiling, '4')
+  assert.deepEqual(scale([bucket(null), bucket('0')]).ticks.map((t) => t.label), ['4', '3', '2', '1', '0'])
+  assert.deepEqual(scale([bucket('1998702')]).ticks.map((t) => t.label), ['2M', '1.5M', '1M', '0.5M', '0'])
+  const max = scale([bucket('9223372036854775807')])
+  assert.equal(max.ticks[0].exact, '10,000,000,000,000,000,000')
+  assert.equal(max.ceiling, '10000000000000000000')
 })

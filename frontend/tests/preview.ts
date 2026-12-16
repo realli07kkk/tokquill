@@ -1,30 +1,42 @@
 // 仅供 Vite 本机界面测试。生产入口不导入此文件。
 import { createApp } from 'vue'
 import App from '../src/App.vue'
-import { day, type Backend } from '../src/data'
-const empty = location.search === '?empty'
+import { day, type Backend, type Metric } from '../src/data'
+const options = new URLSearchParams(location.search)
+const empty = options.has('empty')
+const partial = options.has('partial')
+let queryFailure = options.has('retry')
 const agents = ['Codex', 'Claude Code'].map((name, i) => ({
   agent_id: i ? 'builtin.claude-code' : 'builtin.codex',
   name,
   origin: 'builtin',
-  enabled: !empty,
+  enabled: !empty && !options.has('retry'),
   authorized: !empty,
   trusted: true,
   roots: empty ? '0' : '1',
   version: '0.1.0',
 }))
-const metric = (sum: number) => ({ sum: String(sum), known: '28', quality: 'Complete' })
-const row = (key: string, n: number) => ({
-  key,
-  event_count: String(n * 14),
-  metrics: {
-    input_total: metric(64020 * n),
-    output: metric(19530 * n),
-    total: metric(83550 * n),
-    cache_read: metric(52820 * n),
-    cache_write: metric(3200 * n),
-  },
-})
+const row = (key: string, n: number) => {
+  const metric = (sum: number): Metric => ({
+    sum: String(sum),
+    known: String(n * 14),
+    quality: 'Complete',
+  })
+  return {
+    key,
+    event_count: String(n * 14),
+    metrics: {
+      input: partial ? { sum: null, known: '0', quality: 'Unknown' } : metric(8000 * n),
+      input_total: metric(64020 * n),
+      output: metric(19530 * n),
+      total: partial
+        ? { sum: String(83550 * n), known: String(n * 12), quality: 'Partial' }
+        : metric(83550 * n),
+      cache_read: metric(52820 * n),
+      cache_write: metric(3200 * n),
+    },
+  }
+}
 const api = {
   async pick() {
     return '/example/source'
@@ -35,7 +47,7 @@ const api = {
         return {
           version: '0.1.0',
           agents,
-          coverage: empty ? 'none' : 'complete',
+          coverage: empty ? 'none' : options.has('incomplete') ? 'partial' : 'complete',
           scan_interval_seconds: '30',
           scans: empty
             ? []
@@ -45,13 +57,19 @@ const api = {
           wal_bytes: '1000',
         }
       case 'overview': {
+        if (queryFailure) {
+          queryFailure = false
+          throw { code: 'BUSY', message: '工作区忙，请稍后重试' }
+        }
         const g = r.filter.group_by
         return {
           ...row('', empty ? 0 : 16),
           groups: empty
             ? []
             : g === 'day'
-              ? [6, 10, 7, 13, 4, 9, 16].map((n, i) => row(day(i - 6), n))
+              ? [6, 10, 7, 13, 4, 9, 16]
+                  .map((n, i) => row(day(i - 6), n))
+                  .filter((b) => b.key >= r.filter.from && b.key < r.filter.to)
               : agents.map((a, i) =>
                   row(
                     g === 'agent'
@@ -60,7 +78,7 @@ const api = {
                         ? 'abcde' + i
                         : i
                           ? 'claude-test'
-                          : 'gpt-test',
+                          : options.has('long') ? 'example-model-'.repeat(8) : 'gpt-test',
                     i ? 5 : 11,
                   ),
                 ),

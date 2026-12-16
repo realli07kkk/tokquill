@@ -101,3 +101,27 @@ export function windowRows(count: number, top: number, height: number) {
   )
   return { start, end: Math.min(count, start + Math.ceil(height / rowHeight) + 2 * overscan) }
 }
+
+// 刻度用整数计算，缩写仅用于纵轴。柱高、详情和分布仍使用原始十进制值。
+export function scale(rows: Bucket[]) {
+  const max = rows.reduce((peak, row) => {
+    const n = BigInt(value(row) ?? 0)
+    return n > peak ? n : peak
+  }, 0n)
+  const quarter = (max + 3n) / 4n
+  const unit = 10n ** BigInt(String(quarter).length - 1)
+  const step = [10n, 15n, 20n, 25n, 30n, 40n, 50n, 60n, 75n, 80n, 100n]
+    .map((n) => (n * unit + 9n) / 10n)
+    .find((n) => n >= quarter)!
+  const ceiling = 4n * step
+  const power = Math.floor((String(ceiling).length - 1) / 3)
+  const suffix = ['', 'K', 'M', 'B', 'T', 'P', 'E'][power]
+  const ticks = [4n, 3n, 2n, 1n, 0n].map((n) => {
+    const sum = step * n
+    return {
+      exact: number(String(sum)),
+      label: n ? Number((Number(sum) / 1000 ** power).toFixed(3)) + suffix : '0',
+    }
+  })
+  return { ceiling: String(ceiling), ticks }
+}
