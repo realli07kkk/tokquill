@@ -22,7 +22,9 @@ func Add(b *core.Batch, sample *Sample, issue string) {
 				if *ms < 0 || *ms > core.Max {
 					issue = "MALFORMED_RECORD"
 				} else {
-					ev.Link = core.Ptr(core.Key("duration", ev.Key))
+					if ev.Link == nil {
+						ev.Link = core.Ptr(core.Key("duration", ev.Key))
+					}
 					b.Bindings = append(b.Bindings, core.Binding{Link: *ev.Link, MS: *ms})
 				}
 			}

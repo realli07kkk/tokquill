@@ -1,6 +1,6 @@
 # 内置来源兼容性
 
-仅选择会话日志目录。原始 JSON 只在解析过程中短暂存在。默认不按版本自动勾选目录。experimental 表示基于公开资料的合成用例通过，尚未用获准的真实版本对账。
+只授权会话日志或会话库所在的目录。原始记录只在解析时短暂使用。内置来源默认停用。experimental 表示合成用例通过，尚未与实际客户端完整对账。
 
 ## Codex · experimental
 
@@ -30,6 +30,14 @@
 
 按会话、轮次、步骤及重试链和序号识别请求。消息用量优先，否则取流中最后一个用量样本，结算和流片段不累加。另计有用量的摘要请求。分叉按最后一个带继承标记的边界切分，早期格式按逻辑事件序号跳过继承前缀。普通输入不含缓存，明确的请求总量和输出可确定输入合计。推理不再另加。未对账个人会话，不覆盖独立可选的 SQLite 后端及所有旧版迁移变体。
 
+## Antigravity · experimental
+
+`builtin.antigravity` 默认使用桌面版会话目录。只读当前目录中以会话 UUID 命名的 SQLite 库，按响应 ID 关联生成用量与步骤时间，并跨库去重。优先使用请求时间，无请求时间时取同一响应的步骤创建时间。不以文件修改时间补齐。项目标识只保存摘要，时延使用同一步骤开始到生成完成的时间，支持延后绑定。未读取配额，不需要运行客户端。
+
+参考 [Token Monitor 的本地会话解析](https://github.com/Javis603/token-monitor/blob/72462e8199f4abaa0c79dc36223ee59a9868a38b/src/shared/providers/antigravity/sessionDetail.js)，结合 macOS 桌面版 2.41.1 的本地元数据结构核对。输入与缓存分列，输出合计和可见输出加思考取较大值。已有用量记录中省略的普通 protobuf 缓存标量按零值处理。缺少全部计数、响应 ID 或可核验时间时跳过并降低覆盖。每条元数据限 16 MiB，不读对话正文列。
+
+IDE 和 CLI 使用同类会话库时，可添加各自的 `~/.gemini/antigravity-ide/conversations` 和 `~/.gemini/antigravity-cli/conversations`。旧版 `.pb` 文件不在离线解析范围内。混合目录保留可读库的统计并提示部分覆盖，只有旧版文件时报告不支持。未验证不同版本、配置迁移或在线账单。
+
 ## 桌面显示与操作
 
 | 范围 | 合成验证 | 限制 |
@@ -58,6 +66,7 @@
 | iCode | `~/.chrys/sessions` | `%APPDATA%\chrys\sessions` | `CHRYS_SESSION_ROOT_DIR` 下的 `sessions` |
 | ZCode | `~/.zcode/cli/db` | `%USERPROFILE%\.zcode\cli\db` | 手动选择含 `db.sqlite` 的目录 |
 | DeepSeek Harness | `~/.dsh/sessions` | `%USERPROFILE%\.dsh\sessions` | `DSH_HOME` 下的 `sessions` |
+| Antigravity | `~/.gemini/antigravity/conversations` | `%USERPROFILE%\.gemini\antigravity\conversations` | `GEMINI_CLI_HOME` 下的 `antigravity/conversations` |
 | 自定义插件 | 用户主目录下的 `default_dir` | 用户配置文件目录下的 `default_dir` | 由目标平台清单声明 |
 
 主目录由宿主获取。只有进程可见的绝对本地配置根才有效，设置了相对或远程根时请手动选目录。Codex 的 `archived_sessions` 可另行添加。以上为目录解析约定，真实客户端日志兼容性仍按各来源的实验性范围判断。

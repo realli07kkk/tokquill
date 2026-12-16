@@ -58,6 +58,16 @@ function directories(a: Agent) {
   const fallback = settings.value?.default_dirs[a.agent_id]
   return fallback ? [fallback] : []
 }
+// 在目录分隔符后提供换行机会，不向展示或复制的路径插入额外字符。
+const pathParts = (dir: string) => dir.match(/[^/\\]*[/\\]|[^/\\]+$/g) ?? [dir]
+function issueText(a: Agent) {
+  if (a.agent_id === 'builtin.antigravity') {
+    if (a.issue === 'PARTIAL_SCAN') return '已读取会话数据库，旧版 .pb 会话未计入。'
+    if (a.issue === 'UNSUPPORTED_SOURCE') return '请选择含会话数据库的 conversations 目录。旧版 .pb 文件暂不支持。'
+  }
+  if (a.issue === 'SOURCE_CHANGED') return '来源文件正在更新，下次扫描将重试。'
+  return a.issue
+}
 function restoreDefault() {
   if (!selectedDefault.value) return
   paths.value = [selectedDefault.value]
@@ -243,10 +253,12 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             <span v-else-if="settings?.default_dirs[a.agent_id]" class="muted small">默认目录</span>
           </div>
           <template v-if="settings">
-            <code class="root" v-for="dir in directories(a)" :key="dir">{{ dir }}</code>
+            <code class="root" v-for="dir in directories(a)" :key="dir">
+              <template v-for="(part, i) in pathParts(dir)" :key="i">{{ part }}<wbr /></template>
+            </code>
             <p v-if="a.trusted && !directories(a).length">默认目录不可用，请手动选择。</p>
           </template>
-          <p v-if="a.issue" class="issue selectable">{{ a.issue }}</p>
+          <p v-if="a.issue" class="issue selectable" :title="a.issue">{{ issueText(a) }}</p>
           <p v-else-if="latest(a)">上次成功 {{ time(String(latest(a))) }} UTC</p>
         </div>
         <div class="actions">
@@ -488,7 +500,7 @@ section {
   padding-block: 11px;
 }
 .identity {
-  width: 22%;
+  width: 20%;
   overflow-wrap: anywhere;
 }
 .identity strong {

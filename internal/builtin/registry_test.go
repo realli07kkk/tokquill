@@ -18,6 +18,7 @@ func TestPlatformDefaults(t *testing.T) {
 		{"builtin.claude-code", "CLAUDE_CONFIG_DIR", ".claude", "projects"},
 		{"builtin.icode", "CHRYS_SESSION_ROOT_DIR", ".chrys", "sessions"},
 		{"builtin.deepseek-harness", "DSH_HOME", ".dsh", "sessions"},
+		{"builtin.antigravity", "GEMINI_CLI_HOME", ".gemini", "antigravity/conversations"},
 	} {
 		t.Setenv(tc.env, "")
 		entry := r.Get(tc.id)

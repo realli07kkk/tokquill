@@ -59,7 +59,7 @@ func execute(ctx context.Context, a agent.Adapter, r core.Root, s *storage.Sessi
 			err = core.Code("ADAPTER_FAILED")
 		}
 	}()
-	if err = a.Scan(ctx, r, s); err == nil && !s.Closed() {
+	if err = a.Scan(ctx, r, s); (err == nil || err == core.Partial) && !s.Closed() {
 		return core.Protocol
 	}
 	return err
@@ -147,6 +147,9 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		if err != nil {
 			res.Issue = string(Code(err))
 			res.Result = "failed"
+			if err == core.Partial {
+				res.Result = "partial"
+			}
 			outcome = core.Partial
 			if ctx.Err() != nil {
 				res.Result = "cancelled"

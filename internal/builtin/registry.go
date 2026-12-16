@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"github.com/realli07kkk/tokquill/internal/agent"
+	"github.com/realli07kkk/tokquill/internal/builtin/antigravity"
 	"github.com/realli07kkk/tokquill/internal/builtin/claude"
 	"github.com/realli07kkk/tokquill/internal/builtin/codex"
 	"github.com/realli07kkk/tokquill/internal/builtin/dsh"
@@ -26,6 +27,9 @@ func Registry() agent.Registry {
 		}},
 		{Adapter: dsh.Adapter{}, Name: "DeepSeek Harness", Dirs: agent.Directories{
 			Darwin: ".dsh/sessions", Windows: ".dsh/sessions", BaseEnv: "DSH_HOME",
+		}},
+		{Adapter: antigravity.Adapter{}, Name: "Antigravity", Dirs: agent.Directories{
+			Darwin: ".gemini/antigravity/conversations", Windows: ".gemini/antigravity/conversations", BaseEnv: "GEMINI_CLI_HOME",
 		}},
 	} {
 		if e := r.Add(item); e != nil {

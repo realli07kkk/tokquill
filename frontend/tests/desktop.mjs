@@ -244,6 +244,45 @@ try {
   await button('授权并启用').click()
   assert.equal(await directory(codex), '/Users/Example/.codex/sessions')
 
+  for (const windows of [false, true]) {
+    await open('?empty&builtins&mixed' + (windows ? '&windows' : ''))
+    await button('配置第一个来源').click()
+    await page.getByRole('heading', { name: '内置 Agent' }).waitFor()
+    assert.equal(await page.locator('.source .badge').count(), 6)
+    assert.equal(await button('开始采集').count(), 6)
+    for (const [name, dir] of [
+      ['iCode', windows ? 'AppData/Roaming/chrys/sessions' : '.chrys/sessions'],
+      ['ZCode', '.zcode/cli/db'],
+      ['DeepSeek Harness', '.dsh/sessions'],
+      ['Antigravity', '.gemini/antigravity/conversations'],
+    ]) {
+      const group = source(name)
+      const expected = windows ? 'C:\\Users\\Example\\' + dir.replaceAll('/', '\\') : '/Users/Example/' + dir
+      assert.equal(await directory(group), expected)
+      assert.equal(await group.locator('.badge').innerText(), '已停用')
+      await action(group, '开始采集').click()
+      if (name === 'Antigravity') {
+        await group.getByText(/旧版 .pb 会话未计入/).waitFor()
+        await page.getByText(/部分来源尚未完成扫描/).waitFor()
+        assert.equal(await page.getByRole('alert').count(), 0)
+      } else {
+        await group.getByText(/上次成功/).waitFor()
+      }
+      assert.equal(await group.locator('.badge').innerText(), '已启用')
+      assert.equal(await directory(group), expected)
+    }
+    assert.equal((await overflow('.content'))[0], 0)
+    assert.equal(await button('开始采集').count(), 2)
+    assert.equal(await editor.count(), 0)
+  }
+  await open('?builtins')
+  await dates.nth(2).check()
+  await agent.press('d')
+  await page.keyboard.press('Enter')
+  assert.equal(await agent.innerText(), 'DeepSeek Harness')
+  assert.equal((await overflow('.agentselect .truncate'))[0], 0, '最长内置名称应完整显示')
+  assert.equal(await page.locator('header').evaluate((el) => el.offsetHeight), 60)
+
   await open('?empty&plugin&windows')
   await button('Agent').click()
   assert.equal(await directory(claude), 'C:\\Users\\Example\\.claude\\projects')

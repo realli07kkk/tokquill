@@ -143,7 +143,7 @@ onUnmounted(() => {
 }
 button {
   min-width: 120px;
-  max-width: clamp(128px, 13vw, 180px);
+  max-width: clamp(172px, 16vw, 208px);
   justify-content: space-between;
   padding: 0 11px 0 14px;
   border-color: var(--edge);

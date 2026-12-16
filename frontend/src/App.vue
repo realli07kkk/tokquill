@@ -227,8 +227,12 @@ async function scan(id = '', replay = false, auto = false) {
     if (!auto)
       flash('扫描完成，新增 ' + r.results.reduce((n, x) => n + BigInt(x.inserted), 0n) + ' 条事件')
   } catch (e) {
-    if ((e as { code?: string })?.code === 'CANCELLED') flash('已停止扫描，已提交的记录将保留')
-    else warning.value = errorText(e)
+    const code = (e as { code?: string })?.code
+    if (code === 'CANCELLED') flash('已停止扫描，已提交的记录将保留')
+    else if (code === 'PARTIAL_SCAN') {
+      // 刷新后由覆盖提示和来源行解释缺口，避免自动扫描反复弹出相同错误。
+      if (!auto) flash('扫描未全部完成，请查看来源状态')
+    } else warning.value = errorText(e)
   } finally {
     clearInterval(poll)
     clearTimeout(delay)
@@ -425,7 +429,7 @@ onUnmounted(() => {
           <div v-if="firstRun" class="welcome">
             <img :src="appIcon" width="96" height="96" alt="" draggable="false" />
             <h1>欢迎使用 TokQuill</h1>
-            <p>尚未启用来源。添加 Codex、Claude Code 或本地插件，查看 Token 用量。</p>
+            <p>尚未启用来源。选择内置 Agent 或导入本地插件，查看 Token 用量。</p>
             <ul>
               <li><HardDrive /><strong>仅限本机</strong>用量和必要的元数据保存在本机。</li>
               <li><CloudOff /><strong>零联网</strong>内置采集和统计离线运行，无需登录。</li>

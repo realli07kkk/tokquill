@@ -17,6 +17,15 @@ const agents = ['Codex', 'Claude Code'].map((name, i) => ({
   roots: empty ? '0' : '1',
   version: '0.1.0',
 }))
+if (options.has('builtins')) {
+  for (const [id, name] of [
+    ['antigravity', 'Antigravity'],
+    ['deepseek-harness', 'DeepSeek Harness'],
+    ['icode', 'iCode'],
+    ['zcode', 'ZCode'],
+  ]) agents.push({ ...agents[0], name, agent_id: 'builtin.' + id })
+  agents.sort((a, b) => a.agent_id.localeCompare(b.agent_id))
+}
 if (options.has('plugin')) {
   agents.push({
     ...agents[0],
@@ -43,6 +52,10 @@ const defaultPath = (path: string) =>
 const defaultDirs: Record<string, string> = {
   'builtin.codex': defaultPath('.codex/sessions'),
   'builtin.claude-code': defaultPath('.claude/projects'),
+  'builtin.icode': defaultPath(windows ? 'AppData/Roaming/chrys/sessions' : '.chrys/sessions'),
+  'builtin.zcode': defaultPath('.zcode/cli/db'),
+  'builtin.deepseek-harness': defaultPath('.dsh/sessions'),
+  'builtin.antigravity': defaultPath('.gemini/antigravity/conversations'),
   'custom.example.toy': options.has('legacy') ? '' : defaultPath('.example/logs'),
 }
 const config: Settings['config'] = { digest: '0', agents: {} }
@@ -85,7 +98,7 @@ const api = {
           version: '0.1.0',
           agents: structuredClone(agents),
           digest: config.digest,
-          coverage: empty ? 'none' : options.has('incomplete') ? 'partial' : 'complete',
+          coverage: agents.some((a) => a.issue) ? 'partial' : empty ? 'none' : options.has('incomplete') ? 'partial' : 'complete',
           scan_interval_seconds: interval,
           scans: agents.filter((a) => !empty || scanned.has(a.agent_id)).map((a) => ({
                 agent_id: a.agent_id,
@@ -189,6 +202,10 @@ const api = {
         }
       case 'rescan':
         if (r.agent_id) scanned.add(r.agent_id)
+        if (r.agent_id === 'builtin.antigravity' && options.has('mixed')) {
+          agents.find((a) => a.agent_id === r.agent_id)!.issue = 'PARTIAL_SCAN'
+          throw { code: 'PARTIAL_SCAN', message: '来源扫描未完成' }
+        }
         if (options.has('slow')) {
           await new Promise<void>((resolve) => { stop = resolve })
           throw { code: 'CANCELLED' }
