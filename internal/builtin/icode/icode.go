@@ -15,7 +15,7 @@ import (
 
 func Adapter() ingest.JSONL {
 	return ingest.JSONL{
-		Info:   core.Descriptor{ID: "builtin.icode", Version: "0.1.0", Identity: 1, State: 1},
+		Info:   core.Descriptor{ID: "builtin.icode", Version: "0.1.1", Identity: 1, State: 1},
 		New:    func() ingest.Parser { return &parser{} },
 		Select: trajectory,
 	}
@@ -58,12 +58,13 @@ type payload struct {
 	Request   string `json:"request_model"`
 	Duration  *int64 `json:"duration_ms"`
 	Usage     struct {
-		Normalized struct {
-			Version *int   `json:"adapter_version"`
-			Input   *int64 `json:"input_total"`
-			Read    *int64 `json:"cache_read"`
-			Write   *int64 `json:"cache_creation"`
-			Output  *int64 `json:"output_total"`
+		Normalized *struct {
+			Version     *int   `json:"adapter_version"`
+			Unavailable bool   `json:"normalization_unavailable"`
+			Input       *int64 `json:"input_total"`
+			Read        *int64 `json:"cache_read"`
+			Write       *int64 `json:"cache_creation"`
+			Output      *int64 `json:"output_total"`
 		}
 	}
 }
@@ -113,16 +114,22 @@ func (p *parser) project(turn string) *string {
 
 func (p *parser) Line(b []byte, _ int64) (*ingest.Sample, string, error) {
 	var r record
-	if json.Unmarshal(b, &r) != nil || r.Type == "" {
+	if json.Unmarshal(b, &r) != nil {
 		return nil, "MALFORMED_RECORD", nil
 	}
-	if r.Version != nil && *r.Version != 1 {
+	if r.Version != nil && *r.Version > 1 {
 		return nil, "", core.Code("UNSUPPORTED_SOURCE")
+	}
+	if r.Type == "" || r.Version != nil && *r.Version < 1 {
+		return nil, "SKIPPED_METADATA", nil
 	}
 	switch r.Type {
 	case "trajectory.gap":
 		return nil, "PARTIAL_USAGE", nil
 	case "session.started", "turn.started", "model.exchange.finished":
+		if len(r.Payload) == 0 {
+			return nil, "SKIPPED_METADATA", nil
+		}
 	default:
 		return nil, "", nil
 	}
@@ -154,8 +161,18 @@ func (p *parser) Line(b []byte, _ int64) (*ingest.Sample, string, error) {
 
 func (p *parser) exchange(r record, x payload) (*ingest.Sample, string, error) {
 	u := x.Usage.Normalized
-	if u.Version != nil && *u.Version != 1 {
+	// 失败、取消等终态可能没有用量块。只取规范化计数，不从供应商原始字段猜值。
+	if u == nil || u.Version != nil && *u.Version < 1 {
+		return nil, "SKIPPED_METADATA", nil
+	}
+	if u.Version != nil && *u.Version > 1 {
 		return nil, "", core.Code("UNSUPPORTED_SOURCE")
+	}
+	if u.Input == nil && u.Output == nil && u.Read == nil && u.Write == nil {
+		if u.Unavailable || u.Version == nil {
+			return nil, "SKIPPED_METADATA", nil
+		}
+		return nil, "PARTIAL_USAGE", nil
 	}
 	if r.Session == "" || r.Operation == "" && r.ID == "" {
 		return nil, "AMBIGUOUS_ID", nil
@@ -163,9 +180,6 @@ func (p *parser) exchange(r record, x payload) (*ingest.Sample, string, error) {
 	at, err := time.Parse(time.RFC3339Nano, r.At)
 	if err != nil || at.UnixMilli() < 0 {
 		return nil, "MALFORMED_RECORD", nil
-	}
-	if u.Input == nil && u.Output == nil && u.Read == nil && u.Write == nil {
-		return nil, "PARTIAL_USAGE", nil
 	}
 	key := core.Key("icode-v1", r.Session, "operation", r.Operation)
 	if r.Operation == "" {

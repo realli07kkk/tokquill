@@ -72,3 +72,46 @@ func TestICodeUsageAndBoundaries(t *testing.T) {
 		t.Fatal("zero is known")
 	}
 }
+
+func TestICodeSkipsUnreportedAndLegacyExchanges(t *testing.T) {
+	f := newFixture(t, "icode")
+	const name = "session/trajectory/events.jsonl"
+	const end = `{"schema_version":1,"event_type":"model.exchange.finished","session_id":"s","operation_id":"op","occurred_at":"2026-01-01T00:00:00Z","payload":`
+	skipped := []string{
+		strings.Replace(exchange, `"schema_version":1`, `"schema_version":0`, 1),
+		strings.Replace(exchange, `"adapter_version":1`, `"adapter_version":0`, 1),
+		`{"event_type":"model.exchange.finished","payload":{"usage":{"provider_reported":{"tokens":999}}}}`,
+		end + `{"outcome":"cancelled"}}`,
+		end + `{"outcome":"error","usage":null}}`,
+		end + `{"outcome":"success","usage":{"normalized":{"adapter_version":1,"normalization_unavailable":true}}}}`,
+	}
+	rows := strings.Join(skipped, "\n") + "\n"
+	f.write(name, []byte(rows))
+	if c := f.scan(false, nil); c.Issue != "" || c.Inserted != 0 || c.Skipped != int64(len(skipped)) {
+		t.Fatal(c)
+	}
+	reported := strings.Replace(exchange, `"duration_ms":0`, `"duration_ms":0,"outcome":"error"`, 1)
+	f.write(name, []byte(rows+reported+"\n"))
+	if c := f.scan(false, nil); c.Issue != "" || c.Inserted != 1 || c.Skipped != 0 || *f.rows()[0].Total != 112 {
+		t.Fatal("failed call with usage", c)
+	}
+	if c := f.scan(true, nil); c.Issue != "" || c.Inserted != 0 || c.Duplicates != 1 || c.Skipped != int64(len(skipped)) {
+		t.Fatal(c)
+	}
+}
+
+func TestICodePreservesCurrentWarnings(t *testing.T) {
+	for _, tc := range []struct{ name, line, issue string }{
+		{"gap", `{"schema_version":1,"event_type":"trajectory.gap"}`, "PARTIAL_USAGE"},
+		{"unknown", `{"schema_version":1,"event_type":"model.exchange.finished","session_id":"s","operation_id":"op","occurred_at":"2026-01-01T00:00:00Z","payload":{"usage":{"normalized":{"adapter_version":1}}}}`, "PARTIAL_USAGE"},
+		{"bad count", strings.Replace(exchange, `"input_total":100`, `"input_total":-1`, 1), "MALFORMED_RECORD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "icode")
+			f.write("trajectory/events.jsonl", []byte(tc.line+"\n"+exchange+"\n"))
+			if c := f.scan(false, nil); c.Issue != tc.issue || c.Skipped != 1 || c.Inserted != 1 {
+				t.Fatal(c)
+			}
+		})
+	}
+}
