@@ -2,6 +2,12 @@
 
 本文适用于维护者在自己的 Mac 上安装 TokQuill。示例从仓库根目录执行。使用系统钥匙串里的有效代码签名身份，私钥留在钥匙串中。文档、脚本和提交记录中不要填写证书名称、指纹、Team ID、个人路径或签名工具的原始输出。
 
+## 每次变更后的本机更新
+
+按[开发规范](../AGENTS.md)，每次任务的所有变更完成验证和本地提交后，立即从最新 `HEAD` 重建前端和 macOS 通用包，按下文流程签名、备份、替换并验证 `/Applications/TokQuill.app`，包括仅修改文档的任务。一次任务有多个模块时，在最后一个提交后统一更新一次。交付前若又有变更，更新到最终提交。
+
+只生成构建目录里的应用包仍未完成安装。构建或签名失败时保留原安装，替换后验收失败时按回退流程恢复并说明实际安装版本。
+
 ## 选择打包方式
 
 | 用途 | 入口 | 结果 |
@@ -15,7 +21,7 @@
 
 ## 1. 检查并准备前端
 
-按[构建说明](build.md)准备好本机依赖和绑定。打包使用当前 `frontend/dist`，前端有改动时先重建。在同一个终端中依次执行，任何步骤失败都先停止安装。
+按[构建说明](build.md)准备好本机依赖和绑定。打包使用当前 `frontend/dist`，每次更新前先重建。在同一个终端中依次执行，任何步骤失败都先停止安装。
 
 ```sh
 npm test --prefix frontend &&
@@ -101,12 +107,23 @@ test ! -e "$installed" && test ! -L "$installed" &&
 
 更新已有版本时，在 Finder 中打开 `$build_dir`，复制完整的 `TokQuill.app` 到“应用程序”并选择“替换”。不要只复制可执行文件或将新旧目录合并。
 
-安装完成后重新校验，并与本次候选包逐字节比对。以下命令只在临时工作区验收，不自动启用来源。需要测试扫描时，仅授权临时目录内的合成样本。
+安装完成后重新校验，与本次候选包逐字节比对，并核对两个架构内嵌的 Git 提交号。仅看应用版本号无法区分同一开发版本的不同提交。以下命令只在临时工作区验收，不自动启用来源。需要测试扫描时，仅授权临时目录内的合成样本。
 
 ```sh
+verify_installed_revision() (
+  revision=$(git rev-parse HEAD) || exit 1
+  for arch in arm64 x86_64; do
+    slice="$build_dir/installed-$arch"
+    lipo "$installed/Contents/MacOS/tokquill" -thin "$arch" -output "$slice" || exit 1
+    go version -m "$slice" | grep -Fq "vcs.revision=$revision" || exit 1
+    go version -m "$slice" | grep -Fq 'vcs.modified=false' || exit 1
+  done
+)
+
 verify_tokquill "$installed" &&
   cmp "$candidate/Contents/MacOS/tokquill" "$installed/Contents/MacOS/tokquill" &&
   cmp "$candidate/Contents/_CodeSignature/CodeResources" "$installed/Contents/_CodeSignature/CodeResources" &&
+  verify_installed_revision &&
   sandbox=$(mktemp -d) &&
   HOME="$sandbox" CFFIXED_USER_HOME="$sandbox" TOKQUILL_DATA_DIR="$sandbox/work" \
     "$installed/Contents/MacOS/tokquill"
