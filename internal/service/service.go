@@ -22,6 +22,7 @@ type Service struct {
 	Config   config.Store
 	Registry agent.Registry
 	Now      func() time.Time
+	OnInsert func(int64)
 }
 type Request struct {
 	Op          string         `json:"operation"`

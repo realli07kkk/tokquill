@@ -9,6 +9,7 @@ import (
 	"github.com/realli07kkk/tokquill/internal/core"
 	"github.com/realli07kkk/tokquill/internal/service"
 	"sync"
+	"sync/atomic"
 )
 
 type task struct {
@@ -25,6 +26,8 @@ type Bridge struct {
 	pending     map[string]*task
 	read, write chan *task
 	pick        func() string
+	stopScan    context.CancelFunc
+	inserted    atomic.Int64
 }
 
 func New(s *service.Service, pick func() string) (*Bridge, func()) {
@@ -49,11 +52,16 @@ func (b *Bridge) worker(q chan *task) {
 			if b.ctx.Err() != nil {
 				return
 			}
-			if t.req.Op == "settings" {
+			if t.req.Op == "rescan" {
+				t.out = b.scan(t.req)
+			} else if t.req.Op == "settings" {
 				c, e := b.s.Config.Load()
 				t.out = cli.Wrap(map[string]any{"workspace": b.s.Config.Work, "config": c}, e)
 			} else {
 				t.out = cli.Wrap(b.s.Do(b.ctx, t.req))
+				if t.out.OK && (t.req.Op == "disable" || t.req.Op == "revoke") {
+					b.stopCurrent()
+				}
 			}
 			b.mu.Lock()
 			for key, p := range b.pending {
@@ -65,6 +73,24 @@ func (b *Bridge) worker(q chan *task) {
 			close(t.done)
 			b.mu.Unlock()
 		}
+	}
+}
+func (b *Bridge) scan(req service.Request) cli.Envelope {
+	ctx, stop := context.WithCancel(b.ctx)
+	b.mu.Lock()
+	b.stopScan = stop
+	b.inserted.Store(0)
+	b.mu.Unlock()
+	defer func() { stop(); b.mu.Lock(); b.stopScan = nil; b.mu.Unlock() }()
+	s := *b.s
+	s.OnInsert = func(n int64) { b.inserted.Add(n) }
+	return cli.Wrap(s.Do(ctx, req))
+}
+func (b *Bridge) stopCurrent() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopScan != nil {
+		b.stopScan()
 	}
 }
 func (b *Bridge) enqueue(req service.Request) (*task, error) {
@@ -98,6 +124,14 @@ func (b *Bridge) enqueue(req service.Request) (*task, error) {
 }
 func (b *Bridge) PickDirectory() string { return b.pick() }
 func (b *Bridge) Request(ctx context.Context, id string, req service.Request) string {
+	// 进度与取消不排在长查询之后，只返回已提交计数。
+	switch req.Op {
+	case "progress":
+		return encode(id, req.Op, cli.Wrap(b.inserted.Load(), nil))
+	case "cancel":
+		b.stopCurrent()
+		return encode(id, req.Op, cli.Wrap(nil, nil))
+	}
 	t, e := b.enqueue(req)
 	out := cli.Wrap(nil, e)
 	if e == nil {

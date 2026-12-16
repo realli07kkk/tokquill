@@ -55,6 +55,7 @@ const status = ref<Status>(),
   summary = ref<Summary>(),
   daily = ref<Summary>(),
   recent = ref<Page>()
+const committed = ref('0')
 const loading = ref(true),
   scanning = ref(false),
   warning = ref(''),
@@ -152,6 +153,7 @@ function back() {
 async function refresh() {
   const gen = ++generation
   if (!start.value || !end.value || start.value > end.value) {
+    loading.value = false
     warning.value = '请选择有效的日期范围'
     return
   }
@@ -188,12 +190,28 @@ async function refresh() {
     if (gen === generation) loading.value = false
   }
 }
+async function cancelScan() {
+  scanPending = false
+  try {
+    await props.api.call('cancel')
+  } catch (e) {
+    warning.value = errorText(e)
+  }
+}
 async function scan(id = '', replay = false, auto = false) {
   if (scanning.value) {
     if (!auto) scanPending = true
     return
   }
   scanning.value = true
+  committed.value = '0'
+  const poll = window.setInterval(async () => {
+    try {
+      committed.value = await props.api.call<string>('progress')
+    } catch {
+      clearInterval(poll)
+    }
+  }, 750)
   if (!auto) warning.value = ''
   try {
     const r = await props.api.call<{ results: { inserted: string }[] }>('rescan', {
@@ -203,8 +221,10 @@ async function scan(id = '', replay = false, auto = false) {
     if (!auto)
       flash('扫描完成，新增 ' + r.results.reduce((n, x) => n + BigInt(x.inserted), 0n) + ' 条事件')
   } catch (e) {
-    warning.value = errorText(e)
+    if ((e as { code?: string })?.code === 'CANCELLED') flash('已停止扫描，已提交的记录将保留')
+    else warning.value = errorText(e)
   } finally {
+    clearInterval(poll)
     scanning.value = false
     await refresh()
     if (scanPending) {
@@ -231,9 +251,12 @@ async function changed(id?: string) {
   if (id) await scan(id)
 }
 watch([start, end, filters, page], resetPage)
-watch([page, start, end, filters, group, cursor], () => {
+watch([page, start, end, span, filters, group, cursor], () => {
   warning.value = ''
   loading.value = true
+  recent.value = undefined
+  summary.value = undefined
+  daily.value = undefined
   void refresh()
 })
 onMounted(async () => {
@@ -285,7 +308,7 @@ onUnmounted(() => {
           ></i>
           {{
             scanning
-              ? '扫描中…'
+              ? '扫描中 · 已新增 ' + number(committed) + ' 条'
               : last
                 ? '上次成功 ' + time(String(last)) + ' UTC'
                 : enabled
@@ -301,7 +324,8 @@ onUnmounted(() => {
         >
           <Sun v-if="dark" /><Moon v-else />
         </button>
-        <button class="primary" :disabled="scanning" @click="enabled ? scan() : (page = 1)">
+        <button v-if="scanning" @click="cancelScan">停止扫描</button>
+        <button v-else class="primary" @click="enabled ? scan() : (page = 1)">
           <RefreshCw v-if="enabled" :class="{ spin: scanning }" /><Blocks v-else />{{
             enabled ? '重新扫描' : '配置来源'
           }}
@@ -370,6 +394,7 @@ onUnmounted(() => {
             </p>
             <button class="primary" @click="page = 1">添加 Agent <ChevronRight /></button>
           </div>
+          <div v-else-if="loading" class="card blank" role="status">正在读取用量…</div>
           <template v-else-if="summary">
             <div class="card hero">
               <div class="total">
@@ -382,8 +407,9 @@ onUnmounted(() => {
               </div>
               <div class="chart">
                 <div class="charthead">
-                  <strong>{{ span === 1 ? '近 7 天' : '每日用量' }}</strong
-                  ><span class="legend"><i></i>输入合计<i></i>输出</span>
+                  <strong>{{ span === 1 ? '近 7 天' : '每日用量' }}</strong><span class="legend"
+                    ><i></i>输入合计<i></i>输出</span
+                  >
                 </div>
                 <div class="bars">
                   <div v-for="({ date, bucket }, i) in bars" :key="date" class="slot" tabindex="0">

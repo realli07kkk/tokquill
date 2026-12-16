@@ -18,14 +18,15 @@ type Counts struct {
 	Issue      string `json:"issue,omitempty"`
 }
 type Session struct {
-	ctx   context.Context
-	db    *DB
-	agent core.Descriptor
-	root  string
-	guard func() error
-	src   core.Source
-	seen  map[[2]string]bool
-	cp    core.Checkpoint
+	ctx      context.Context
+	db       *DB
+	agent    core.Descriptor
+	root     string
+	guard    func() error
+	src      core.Source
+	seen     map[[2]string]bool
+	cp       core.Checkpoint
+	OnInsert func(int64)
 	Counts
 }
 
@@ -216,6 +217,9 @@ func (s *Session) Commit(b core.Batch) (core.Checkpoint, error) {
 		s.Issue = n.Issue
 	}
 	s.cp = core.Checkpoint{Rev: b.Rev + 1, Cursor: b.Cursor}
+	if s.OnInsert != nil && n.Inserted > 0 {
+		s.OnInsert(n.Inserted)
+	}
 	return s.cp, nil
 }
 func insert(ctx context.Context, t *sql.Tx, a string, v core.Event) (bool, error) {

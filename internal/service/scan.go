@@ -136,6 +136,7 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 			}
 		}
 		if err == nil {
+			session.OnInsert = s.OnInsert
 			err = execute(ctx, a, root, session)
 			res.Counts = session.Counts
 			if err == nil && res.Issue != "" {
@@ -162,6 +163,9 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		if Exit(err) == 6 || Exit(err) == 5 {
 			return rep, err
 		}
+	}
+	if ctx.Err() != nil {
+		return rep, core.Code("CANCELLED")
 	}
 	stage = "cleanup"
 	rep.Cleanup, e = d.Archive(ctx, s.Now().UnixMilli())
