@@ -25,7 +25,7 @@ go test -race ./...
 bin/TokQuill.app/Contents/MacOS/tokquill --json status
 ```
 
-生成通用 bin/TokQuill.app。可复制到“应用程序”后打开。脚本仅做 ad hoc 本机签名。公开分发前另需 Developer ID 签名、公证、票据与新机器验证。不要覆盖现有安装而未备份。
+生成通用 bin/TokQuill.app。可复制到“应用程序”后打开。无参数构建使用 ad hoc 签名。需要复用钥匙串中的开发证书时，按[本地签名、安装与回退](macos-local-update.md)使用空输出目录和 `--local`。公开分发前另需 Developer ID 签名、公证、票据与新机器验证。不要覆盖现有安装而未备份。
 
 ## Windows PowerShell
 

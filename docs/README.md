@@ -6,6 +6,6 @@ M0 固定契约，M1 验证两种插件和恢复，M2 完成存储与服务，M3
 
 [内置兼容矩阵](compatibility.md)
 
-[构建与安装](build.md)
+[构建与安装](build.md) · [macOS 本地证书签名、安装与回退](macos-local-update.md)
 
 [逐项验收与已知限制](acceptance.md)
