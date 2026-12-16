@@ -15,7 +15,7 @@ go test ./...
 go vet ./...
 ```
 
-将 Go bin 目录加入 PATH。只开发 CLI 可以跳过 Node 和 Wails CLI，直接运行 `go run ./cmd/tokquill --help`。默认开发编译不含窗口，双入口应用使用 production 标签。CI 尚未在线运行。
+将 Go bin 目录加入 PATH。只开发 CLI 可以跳过 Node 和 Wails CLI，直接运行 `go run ./cmd/tokquill --help`。默认开发编译不含窗口，双入口应用使用 production 标签。
 
 ## macOS
 
