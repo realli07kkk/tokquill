@@ -27,6 +27,8 @@ type JSONL struct {
 	Info   core.Descriptor
 	New    func() Parser
 	Select Selector
+	// 只有来源能从行首确认该行与用量、身份、状态都无关时，才可流式丢弃超长正文。
+	SkipLarge func(prefix []byte) bool
 }
 
 func (a JSONL) Descriptor() core.Descriptor { return a.Info }
@@ -54,23 +56,62 @@ func boundary(f *os.File, at int64) (string, error) {
 	}
 	return core.Hash(b), nil
 }
-func line(rd *bufio.Reader) ([]byte, error) {
+
+// 已跳过的完整行只返回实际字节数。没有换行符时绝不确认进度。
+func line(ctx context.Context, rd *bufio.Reader, skipLarge func([]byte) bool) ([]byte, int64, error) {
 	var b []byte
 	for {
 		part, e := rd.ReadSlice(10)
 		if len(b)+len(part) > maxLine {
-			return nil, core.Code("RESOURCE_LIMIT")
+			if skipLarge == nil || !skipLarge(b[:min(len(b), 4096)]) {
+				return nil, 0, core.Code("RESOURCE_LIMIT")
+			}
+			n, err := discardLine(ctx, rd, b, part, e)
+			return nil, n, err
 		}
 		if e == nil && len(b) == 0 {
-			return part, nil
+			return part, int64(len(part)), nil
 		}
 		if e != nil && e != bufio.ErrBufferFull {
-			return nil, e
+			return nil, 0, e
 		}
 		b = append(b, part...)
 		if e == nil {
-			return b, nil
+			return b, int64(len(b)), nil
 		}
+	}
+}
+
+func discardLine(ctx context.Context, rd *bufio.Reader, b, part []byte, err error) (int64, error) {
+	size := int64(len(b))
+	for {
+		if e := ctx.Err(); e != nil {
+			return 0, e
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return 0, err
+		}
+		size += int64(len(part))
+		b = append(b, part...)
+		end := len(b)
+		// 多字节字符可能横跨两个缓冲区。只留下尚未读完的最后一个字符。
+		if err == bufio.ErrBufferFull {
+			i := end - 1
+			for i > 0 && end-i < utf8.UTFMax && !utf8.RuneStart(b[i]) {
+				i--
+			}
+			if !utf8.FullRune(b[i:]) {
+				end = i
+			}
+		}
+		if !utf8.Valid(b[:end]) {
+			return 0, core.Code("BAD_FORMAT")
+		}
+		if err == nil {
+			return size, nil
+		}
+		b = append(b[:0], b[end:]...)
+		part, err = rd.ReadSlice(10)
 	}
 }
 func clean(b []byte, pos int64) []byte {
@@ -125,7 +166,7 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
 			if offset < 0 || offset >= at {
 				return nil, core.Code("INCOMPATIBLE_STATE")
 			}
-			b, e := line(bufio.NewReader(io.NewSectionReader(f, offset, at-offset)))
+			b, _, e := line(ctx, bufio.NewReader(io.NewSectionReader(f, offset, at-offset)), nil)
 			return clean(b, offset), e
 		})
 		if e != nil {
@@ -152,7 +193,7 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
 		if e = ctx.Err(); e != nil {
 			return e
 		}
-		b, e := line(rd)
+		b, n, e := line(ctx, rd, a.SkipLarge)
 		if errors.Is(e, io.EOF) {
 			return flush()
 		}
@@ -160,7 +201,10 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
 			if err := flush(); err != nil {
 				return err
 			}
-			if e == core.Code("RESOURCE_LIMIT") {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if e == core.Code("RESOURCE_LIMIT") || e == core.Code("BAD_FORMAT") {
 				return e
 			}
 			return core.Denied
@@ -170,7 +214,7 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
 		var code string
 		if !utf8.Valid(raw) {
 			e = core.Code("BAD_FORMAT")
-		} else {
+		} else if b != nil {
 			ev, code, e = parser.Line(raw, at)
 		}
 		if e != nil {
@@ -180,7 +224,7 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
 			return e
 		}
 		Add(&batch, ev, code)
-		at += int64(len(b))
+		at += n
 		if len(batch.Events) >= 256 || at-cp.Cursor.Offset() >= 1<<20 {
 			if e = flush(); e != nil {
 				return e
@@ -192,15 +236,23 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
 // Lines 读取一个快照中的完整 JSONL 行，沿用增量读取器的行长和编码限制。
 // 只在最终换行符后确认记录，写入中的末行留给下一个快照。
 func Lines(ctx context.Context, input io.Reader, consume func([]byte) error) error {
+	return (JSONL{}).Lines(ctx, input, consume)
+}
+
+// Lines 与明文路径共享超长行筛选规则。被确认可跳过的行不交给解析器。
+func (a JSONL) Lines(ctx context.Context, input io.Reader, consume func([]byte) error) error {
 	rd := bufio.NewReaderSize(input, 65536)
 	var at int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		b, err := line(rd)
+		b, n, err := line(ctx, rd, a.SkipLarge)
 		if err == io.EOF {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if err == core.Code("RESOURCE_LIMIT") {
 			return err
@@ -208,9 +260,11 @@ func Lines(ctx context.Context, input io.Reader, consume func([]byte) error) err
 		if err != nil || !utf8.Valid(b) {
 			return core.Code("BAD_FORMAT")
 		}
-		if err := consume(clean(b, at)); err != nil {
-			return err
+		if b != nil {
+			if err := consume(clean(b, at)); err != nil {
+				return err
+			}
 		}
-		at += int64(len(b))
+		at += n
 	}
 }

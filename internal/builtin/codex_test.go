@@ -133,3 +133,40 @@ func TestCodexCompressedRollout(t *testing.T) {
 	}
 	f.assertPrivate()
 }
+
+func TestCodexLargeNonUsage(t *testing.T) {
+	header, _, _ := strings.Cut(rollout, `{"type":"event_msg"`)
+	body := strings.Repeat("字", (16<<20)/3+4096)
+	content := `{"timestamp":"2026-01-01T00:00:00Z","ordinal":3,"type":"response_item","payload":{"type":"message","text":"` + body + `"}}`
+	f := newFixture(t, "codex")
+	f.write("rollout-large.jsonl", []byte(header+content))
+	if c := f.scan(false, nil); c.Issue != "" || c.Inserted != 0 {
+		t.Fatal("unfinished line", c)
+	}
+	f.write("rollout-large.jsonl", []byte(header+content+"\n"+usageRecord))
+	if c := f.scan(false, nil); c.Issue != "" || c.Inserted != 1 {
+		t.Fatal("after message", c)
+	}
+	if c := f.scan(false, nil); c.Issue != "" || c.Inserted+c.Duplicates != 0 {
+		t.Fatal("wrong cursor", c)
+	}
+	f.assertPrivate()
+	z := newFixture(t, "codex")
+	z.write("rollout-images.jsonl.zst", frames(t, header, `{"type":"event_msg","payload":{"type":"user_message","image":"`+body+`"}}`+"\n", usageRecord))
+	if c := z.scan(false, nil); c.Issue != "" || c.Inserted != 1 {
+		t.Fatal("after compressed message", c)
+	}
+}
+
+func TestCodexLargeUsageStillLimited(t *testing.T) {
+	f := newFixture(t, "codex")
+	h := `{"type":"event_msg","payload":{"type":"token_count","info":{"item":{"type":"response_item"},"text":"`
+	line := h + strings.Repeat("x", 16<<20) + `"}}}` + "\n"
+	f.write("rollout-large.jsonl", []byte(rollout+line+usageRecord))
+	if c := f.scan(false, core.Code("RESOURCE_LIMIT")); c.Inserted != 1 {
+		t.Fatal("lost confirmed prefix", c)
+	}
+	if c := f.scan(false, core.Code("RESOURCE_LIMIT")); c.Inserted+c.Duplicates != 0 {
+		t.Fatal("failed to stop at unsafe line", c)
+	}
+}

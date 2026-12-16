@@ -1,7 +1,9 @@
 package codex
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -19,9 +21,53 @@ type adapter struct{ ingest.JSONL }
 
 func Adapter() adapter {
 	return adapter{ingest.JSONL{
-		Info: core.Descriptor{ID: "builtin.codex", Version: "0.1.3", Identity: 1, State: 2, CompatibleState: 1},
-		New:  func() ingest.Parser { return &parser{} },
+		Info:      core.Descriptor{ID: "builtin.codex", Version: "0.1.4", Identity: 1, State: 2, CompatibleState: 1},
+		New:       func() ingest.Parser { return &parser{} },
+		SkipLarge: largeMetadata,
 	}}
+}
+
+// 只按写入端的顶层字段顺序识别大消息，不能靠正文里碰巧出现的 type 判定。
+func largeMetadata(prefix []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return false
+		}
+		value, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch key {
+		case "timestamp", "ordinal":
+			if _, nested := value.(json.Delim); nested {
+				return false
+			}
+		case "type":
+			switch value {
+			case "response_item", "world_state", "compacted", "inter_agent_communication", "retained_context", "realtime_item":
+				return true
+			case "event_msg":
+				// 只有 payload.type 能区分同为 event_msg 的用户消息与用量快照。
+				for _, want := range []any{"payload", json.Delim('{'), "type"} {
+					if t, err := d.Token(); err != nil || t != want {
+						return false
+					}
+				}
+				t, err := d.Token()
+				kind, ok := t.(string)
+				return err == nil && ok && kind != "" && kind != "token_count"
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func selectRollout(root *os.Root, name string, dir bool) (bool, error) {
@@ -62,7 +108,7 @@ func (a adapter) Scan(ctx context.Context, root core.Root, sink agent.Sink) erro
 			var pending []result
 			p := a.New()
 			reader := &io.LimitedReader{R: decoder, N: 1 << 30}
-			err = ingest.Lines(ctx, reader, func(line []byte) error {
+			err = a.Lines(ctx, reader, func(line []byte) error {
 				sample, code, err := p.Line(line, 0)
 				if err != nil || sample == nil && code == "" {
 					return err

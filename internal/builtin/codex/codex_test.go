@@ -123,3 +123,17 @@ func TestRepeatedHeaderRetainsBaseline(t *testing.T) {
 		t.Fatal("lost baseline", code, err)
 	}
 }
+
+func TestLargeMetadataPrefix(t *testing.T) {
+	for _, line := range []string{meta, turn, string(count(1, 1)), `{"type":"token_usage_record","payload":{"type":"response_item"}}`,
+		`{"type":"event_msg","payload":{"text":"response_item"}}`, `{"payload":{"type":"response_item"},"type":"event_msg"}`, `{"type":"unknown"}`} {
+		if largeMetadata([]byte(line)) {
+			t.Fatal("unverified or state-bearing prefix")
+		}
+	}
+	for _, line := range []string{`{"type":"response_item",`, `{"timestamp":"t","ordinal":8,"type":"event_msg","payload":{"type":"item_completed",`} {
+		if !largeMetadata([]byte(line)) {
+			t.Fatal("known unrelated prefix")
+		}
+	}
+}

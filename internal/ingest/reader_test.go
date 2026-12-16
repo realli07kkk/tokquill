@@ -1,6 +1,8 @@
 package ingest
 
 import (
+	"bufio"
+	"context"
 	"github.com/realli07kkk/tokquill/internal/core"
 	"github.com/realli07kkk/tokquill/internal/storage"
 	"os"
@@ -8,6 +10,30 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestDiscardLine(t *testing.T) {
+	for _, n := range []int{1, 2, 3} {
+		text := "first😀\n"
+		cut := len("first") + n
+		rd := bufio.NewReader(strings.NewReader(text[cut:] + "next\n"))
+		size, err := discardLine(t.Context(), rd, nil, []byte(text[:cut]), bufio.ErrBufferFull)
+		if err != nil || size != int64(len(text)) {
+			t.Fatal(n, size, err)
+		}
+		if next, err := rd.ReadString('\n'); err != nil || next != "next\n" {
+			t.Fatal("consumed extra line")
+		}
+	}
+	rd := bufio.NewReader(strings.NewReader("\xff\n"))
+	if _, err := discardLine(t.Context(), rd, nil, []byte("valid"), bufio.ErrBufferFull); err != core.Code("BAD_FORMAT") {
+		t.Fatal("invalid encoding", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := discardLine(ctx, rd, nil, []byte("valid"), bufio.ErrBufferFull); err != context.Canceled {
+		t.Fatal("cancel during discard", err)
+	}
+}
 
 type record struct{}
 

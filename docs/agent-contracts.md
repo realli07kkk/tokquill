@@ -25,7 +25,7 @@
 ## 通用读写边界
 
 1. 只从已授权的根目录选取普通文件，跳过链接和同一文件的重复硬链接。文件名筛选先于打开。目录、文件与原始异常不进入扫描诊断。各来源的项目字段只保留摘要。
-2. [明文 JSONL](../internal/ingest/reader.go) 按字节续读，接受首行 BOM 和 CRLF，单行上限 16 MiB。只确认换行结束的完整记录。文件轮转或边界摘要变化时重新读取，事件身份负责去重。文件中部的等长改写可能需要手动重建进度。
+2. [明文 JSONL](../internal/ingest/reader.go) 按字节续读，接受首行 BOM 和 CRLF，单行解析上限 16 MiB。只有 Codex 明确识别的非计量大消息可以分块略过。只确认换行结束的完整记录。文件轮转或边界摘要变化时重新读取，事件身份负责去重。文件中部的等长改写可能需要手动重建进度。
 3. [快照](../internal/ingest/snapshot.go) 适用于压缩流和 [SQLite](../internal/ingest/sqlite.go)。核对来源特征和已确认前缀，变动时重新比对。数据库通过只读虚拟文件系统访问主库和可选 WAL。活动回滚日志或读取中换代会中止本批确认。
 4. 适配器只通过 Sink 提交。宿主把事件、诊断、时延和进度一起确认。事件按 Agent 和稳定键去重，事实不一致拒绝整批。重建只重放进度，已归档或已确认的数据不随原日志消失。详见[存储](../internal/storage/write.go)。
 5. 输入合计包含普通输入、缓存读、缓存写。总量只加输入合计和输出，推理不再加一次。缺失保留 null，零有效。分项不齐时仅使用上游明确给出的合计，不能凭猜测填零。时间按 UTC 毫秒分日。
@@ -36,6 +36,7 @@
 **写入路径。** [桌面连接](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/app-server/src/request_processors/initialize_processor.rs) 明确识别 Codex Desktop。沿 [MessageProcessor](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/app-server/src/message_processor.rs) → [ThreadStoreBuilder](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/core/src/thread_store_builder.rs) → [本地线程](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/thread-store/src/local/create_thread.rs) → [RolloutRecorder](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/rollout/src/recorder.rs) 检查。只覆盖落到本机授权目录的线程，内存线程、远程线程和未下载的历史不在范围内。无需连接桌面进程。
 
 - **文件。** 默认根为 `sessions`，归档 `archived_sessions` 可另行授权。递归读取明文 `.jsonl` 和 [冷文件](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/rollout/src/compression.rs) `rollout-*.jsonl.zst`。同名明文优先。压缩流校验完成后才提交，解压后小于 1 GiB，最多缓存 10 万个样本或诊断。
+- **大消息。** 超过 16 MiB 时，仅使用行首 4 KiB 的 JSON 令牌识别上游写入顺序。回复、环境状态、压缩上下文、通信、保留上下文、实时消息和明确不是 token_count 的事件可分块读至换行。仍检查 UTF-8 和取消信号，不解析超长正文。会话头、轮次、计量记录及不能安全识别的行仍受限，出现 `RESOURCE_LIMIT` 时不越过该行。
 - **先找线程。** 读取[持久化类型](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/history/src/rollout_payload.rs)的顶层 `type`、`timestamp` 和 `payload`。有效 `session_meta.payload.id` 是线程 ID，`session_id` 可能是多个线程共用的根会话。项目取 `cwd` 摘要。会话头前的完整旧记录只推进位置。后续 `turn_context.payload.model` 只影响此后的请求。
 - **逐响应。** [上游完成顺序](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/core/src/session/turn.rs)中，先[保存响应](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/core/src/session/mod.rs)，再发累计事件。只读取 `token_usage_record.payload` 中与本线程匹配的 `thread_id` 和非空 `response_id`，按两者去重。模型优先用该记录的 `model`，缺省取轮次模型。只加 `usage`，不加 `turn_token_usage`、`thread_token_usage` 或压缩检查点中的历史副本。从首条匹配响应起，当前文件的后续计数快照不再入账。此选择跨扫描保留。
 - **累计快照。** 尚未切换到逐响应时，仅处理 `event_msg.payload.type=token_count` 的非空 `info`。对 [TokenUsageInfo](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/protocol/src/protocol.rs) 检查 `total_token_usage − 上次累计 = last_token_usage`，首次从零起算。相同快照忽略。缺基本累计维度的旧结构跳过。差量不符时更新基线、提示 `RESET_BASELINE`，本条不计。键使用线程摘要、累计输入和累计输出。已确认的快照历史不重新归类。
