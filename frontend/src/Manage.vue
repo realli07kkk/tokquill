@@ -25,6 +25,14 @@ import {
   type Status,
   type Settings,
 } from './data'
+const resultLabels: Record<string, string> = {
+  success: '成功',
+  running: '扫描中',
+  failed: '失败',
+  partial: '部分成功',
+  interrupted: '已中断',
+  cancelled: '已取消',
+}
 const props = defineProps<{
   api: Backend
   status: Status
@@ -265,6 +273,13 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         <span>{{ number(status.tombstones) }} 条已归档</span>
       </div>
       <div class="setting">
+        <div class="grow">
+          <strong>扫描日志</strong>
+          <p>仅记录阶段、状态码、计数与耗时。按 UTC 日轮转，最多保留 7 个文件。</p>
+        </div>
+        <code>logs/</code>
+      </div>
+      <div class="setting">
         <span>上次清理</span><span class="grow"></span
         >{{ status.cleanup ? time(status.cleanup.at_ms) + ' UTC' : '尚未执行' }}
       </div>
@@ -276,7 +291,8 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
           <strong>{{ a.name }}</strong>
           <p>{{ a.roots }} 个目录 · {{ a.authorized ? '已授权' : '未授权' }}</p>
           <p v-for="(s, i) in status.scans.filter((r) => r.agent_id === a.agent_id)" :key="i">
-            新增 {{ s.inserted }} · 跳过 {{ s.skipped }} · {{ s.issue || s.result }}
+            新增 {{ s.inserted }} · 跳过 {{ s.skipped }} ·
+            {{ s.issue || resultLabels[s.result] || s.result }}
           </p>
         </div>
         <button v-if="a.enabled && a.authorized" :disabled="busy" @click="open('rescan', a)">
@@ -305,8 +321,9 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         <strong>{{ selected?.name }}</strong>
         <p>确认后将使用以下完整目录列表，并立即扫描。</p>
         <div class="path" v-for="(p, i) in paths" :key="p">
-          <code>{{ p }}</code
-          ><button class="icon" aria-label="移除目录" @click="paths.splice(i, 1)"><Trash2 /></button>
+          <code>{{ p }}</code><button class="icon" aria-label="移除目录" @click="paths.splice(i, 1)">
+            <Trash2 />
+          </button>
         </div>
         <button @click="choose"><Plus />添加目录</button>
       </template>

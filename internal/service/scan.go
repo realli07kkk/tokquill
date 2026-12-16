@@ -64,7 +64,7 @@ func execute(ctx context.Context, a agent.Adapter, r core.Root, s *storage.Sessi
 	}
 	return err
 }
-func (s *Service) scan(ctx context.Context, r Request) (any, error) {
+func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) {
 	if (r.Root != "" || r.Replay) && r.ID == "" {
 		return nil, core.Invalid
 	}
@@ -73,6 +73,9 @@ func (s *Service) scan(ctx context.Context, r Request) (any, error) {
 		return nil, e
 	}
 	defer l.Close()
+	begin := time.Now()
+	stage := "scan"
+	defer func() { rep, _ := data.(Report); record(s.Config.Work, begin, stage, retErr, rep) }()
 	c, e := s.Config.Load()
 	if e != nil {
 		return nil, e
@@ -160,9 +163,11 @@ func (s *Service) scan(ctx context.Context, r Request) (any, error) {
 			return rep, err
 		}
 	}
+	stage = "cleanup"
 	rep.Cleanup, e = d.Archive(ctx, s.Now().UnixMilli())
 	if e != nil {
 		return rep, e
 	}
+	stage = "scan"
 	return rep, outcome
 }

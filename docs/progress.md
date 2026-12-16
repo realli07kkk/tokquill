@@ -49,3 +49,7 @@ macOS arm64 上通过 production 资源构建、竞态测试、Wails v3.1.0 原�
 ### 采集覆盖回归
 
 先复现目录移走仍显示成功、坏记录在下次空扫后丢失告警。修复后 go test ./internal/service ./internal/cli ./internal/storage 通过。修复源后显式重建进度，重新核对覆盖情况。
+
+### 本地诊断
+
+UTC 日及 2 GiB 上限轮转，保留最近七片。仅输出固定阶段、结果码、时间及计数。已验证日志不可写时仍能完成扫描、轮转与敏感字段哨兵。
