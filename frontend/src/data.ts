@@ -1,0 +1,93 @@
+import type { Request } from '../bindings/github.com/realli07kkk/tokquill/internal/service/models'
+export type Metric = { sum: string | null; known: string; quality: 'Unknown' | 'Partial' | 'Complete' }
+export type Bucket = { key: string | null; event_count: string; metrics: Record<string, Metric> }
+export type Summary = Bucket & { groups: Bucket[]; coverage: string }
+export type Agent = {
+  agent_id: string
+  name: string
+  origin: string
+  version: string
+  trusted: boolean
+  enabled: boolean
+  authorized: boolean
+  roots: string
+  issue: string
+}
+export type Status = {
+  version: string
+  agents: Agent[]
+  coverage: string
+  digest: string
+  scan_interval_seconds: string
+  database_bytes: string
+  wal_bytes: string
+  tombstones: string
+  cleanup: { at_ms: string } | null
+  scans: {
+    agent_id: string
+    result: string
+    last_success_ms: string | null
+    issue: string
+    inserted: string
+    skipped: string
+  }[]
+}
+export type Settings = {
+  workspace: string
+  config: { agents: Record<string, { roots: { id: string; path: string }[] }> }
+}
+export type Plugin = {
+  agent_id: string
+  version: string
+  entry: string
+  fingerprint: string
+  signature: string
+  display_name: string
+}
+export type Page = {
+  rows: Record<string, string | null>[]
+  next_cursor: string
+  retained_from: string
+  truncated: boolean
+}
+export interface Backend {
+  pick(): Promise<string>
+  call<T>(op: string, opts?: Partial<Request>): Promise<T>
+}
+export function day(delta = 0, from = new Date().toISOString().slice(0, 10)) {
+  return new Date(Date.parse(from) + delta * 86400000).toISOString().slice(0, 10)
+}
+export function number(v?: string | null) {
+  return v == null ? '—' : BigInt(v).toLocaleString('en-US')
+}
+export function ratio(v: string | null, top: string | null) {
+  if (v == null || !top || BigInt(top) === 0n) return 0
+  return Number((BigInt(v) * 10000n) / BigInt(top)) / 100
+}
+export function value(b?: Bucket, key = 'total') {
+  return b?.metrics[key]?.sum ?? null
+}
+export function note(b?: Bucket, key = 'total') {
+  const m = b?.metrics[key]
+  if (m?.quality === 'Partial') return '已知小计 · ' + m.known + '/' + b?.event_count
+  if (m?.quality === 'Unknown' && b?.event_count !== '0') return '未知'
+  return ''
+}
+export function time(v?: string | null) {
+  return v ? new Date(Number(v)).toISOString().slice(5, 19).replace('T', ' ') : '—'
+}
+export function size(n: string) {
+  return (Number(n) / 1048576).toFixed(2) + ' MB'
+}
+export function project(k?: string | null) {
+  return k ? k.slice(0, 10) : '未知项目'
+}
+export function series(rows: Bucket[], start: string, end: string) {
+  const index = new Map(rows.map((r) => [r.key, r]))
+  const days = Math.floor((Date.parse(end) - Date.parse(start)) / 86400000) + 1
+  if (days > 90) return rows.map((b) => ({ date: b.key!, bucket: b }))
+  return Array.from({ length: days }, (_, i) => {
+    const date = day(i, start)
+    return { date, bucket: index.get(date) }
+  })
+}

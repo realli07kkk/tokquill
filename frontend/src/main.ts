@@ -1,0 +1,42 @@
+import { createApp } from 'vue'
+import App from './App.vue'
+import {
+  PickDirectory,
+  Request,
+} from '../bindings/github.com/realli07kkk/tokquill/internal/desktop/bridge'
+import type { Backend } from './data'
+let seq = 0
+const api: Backend = {
+  pick: PickDirectory,
+  async call(op, opts) {
+    const id = String(++seq)
+    const raw = await Request(id, {
+      operation: op,
+      agent_id: '',
+      root_id: '',
+      roots: null,
+      path: '',
+      fingerprint: '',
+      interval: 0,
+      digest: '',
+      replay: false,
+      filter: {
+        from: '',
+        to: '',
+        agent: '',
+        model: '',
+        project: '',
+        group_by: '',
+        cursor: '',
+        limit: 0,
+      },
+      ...opts,
+    })
+    const reply = JSON.parse(raw)
+    if (reply.request_id !== id || reply.operation !== op || reply.workspace_generation !== '1')
+      throw new Error()
+    if (!reply.ok) throw reply.error
+    return reply.data
+  },
+}
+createApp(App, { api }).mount('#app')
