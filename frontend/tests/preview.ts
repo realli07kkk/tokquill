@@ -1,7 +1,7 @@
 // 仅供 Vite 本机界面测试。生产入口不导入此文件。
 import { createApp } from 'vue'
 import App from '../src/App.vue'
-import { day, type Backend, type Metric } from '../src/data'
+import { day, type Backend, type Metric, type Settings } from '../src/data'
 const options = new URLSearchParams(location.search)
 const empty = options.has('empty')
 const partial = options.has('partial')
@@ -19,13 +19,26 @@ const agents = ['Codex', 'Claude Code'].map((name, i) => ({
 if (options.has('plugin')) {
   agents.push({
     ...agents[0],
-    agent_id: 'custom.example',
+    agent_id: 'custom.example.toy',
     name: '示例插件',
     origin: 'custom',
   })
 }
 const source = options.has('long') ? '/example/' + 'sample-project/'.repeat(15) : '/example/source'
+const windows = options.has('windows')
+const defaultPath = (path: string) =>
+  windows ? 'C:\\Users\\Example\\' + path.replaceAll('/', '\\') : '/Users/Example/' + path
+const defaultDirs: Record<string, string> = {
+  'builtin.codex': defaultPath('.codex/sessions'),
+  'builtin.claude-code': defaultPath('.claude/projects'),
+  'custom.example.toy': options.has('legacy') ? '' : defaultPath('.example/logs'),
+}
+const config: Settings['config'] = { digest: '0', agents: {} }
+for (const a of agents) {
+  if (a.enabled) config.agents[a.agent_id] = { roots: [{ id: '1', path: source }] }
+}
 let interval = '30'
+const scanned = new Set<string>()
 let stop: (() => void) | undefined
 const row = (key: string, n: number) => {
   const metric = (sum: number): Metric => ({
@@ -57,12 +70,11 @@ const api = {
       case 'status':
         return {
           version: '0.1.0',
-          agents,
+          agents: structuredClone(agents),
+          digest: config.digest,
           coverage: empty ? 'none' : options.has('incomplete') ? 'partial' : 'complete',
           scan_interval_seconds: interval,
-          scans: empty
-            ? []
-            : agents.map((a) => ({
+          scans: agents.filter((a) => !empty || scanned.has(a.agent_id)).map((a) => ({
                 agent_id: a.agent_id,
                 last_success_ms: String(Date.now()),
                 result: 'success',
@@ -121,20 +133,45 @@ const api = {
           retained_from: day(-29),
         }
       case 'settings':
-        return { workspace: source, config: { agents: {} } }
+        return {
+          workspace: source,
+          default_dirs: defaultDirs,
+          fingerprints: { 'custom.example.toy': 'mock-fingerprint' },
+          config: structuredClone(config),
+        }
+      case 'enable':
+      case 'disable': {
+        const a = agents.find((item) => item.agent_id === r.agent_id)!
+        if (r.digest !== config.digest) throw { code: 'CONFIG_CHANGED' }
+        if (op === 'enable') {
+          if (a.origin === 'custom' && r.fingerprint !== 'mock-fingerprint') throw { code: 'UNTRUSTED_PLUGIN' }
+          if (options.has('missing') && r.roots.includes(defaultDirs[a.agent_id])) {
+            throw { code: 'SOURCE_DENIED' }
+          }
+          config.agents[a.agent_id] = {
+            roots: r.roots.map((path: string, i: number) => ({ id: String(i), path })),
+          }
+          a.roots = String(r.roots.length)
+        }
+        a.enabled = a.authorized = op === 'enable'
+        config.digest = String(Number(config.digest) + 1)
+        return {}
+      }
       case 'interval':
         interval = String(r.interval)
         return {}
       case 'inspect':
         return {
-          agent_id: 'custom.example',
+          agent_id: 'custom.example.toy',
           display_name: '示例插件',
+          default_dir: '.example/logs',
           version: '1.0.0',
           entry: 'example',
           signature: 'intact',
           fingerprint: '1234567890abcdef'.repeat(4),
         }
       case 'rescan':
+        if (r.agent_id) scanned.add(r.agent_id)
         if (options.has('slow')) {
           await new Promise<void>((resolve) => { stop = resolve })
           throw { code: 'CANCELLED' }

@@ -4,6 +4,8 @@ Windows 与 macOS 本地 Agent 用量统计。按 UTC 日聚合，保留最近 3
 
 [开发与验收](docs/README.md) · [设计](docs/design.md) · [外部插件](docs/plugins.md) · [进度](docs/progress.md)
 
+在桌面应用的 **Agent** 页核对[当前平台的默认目录](docs/compatibility.md#agent-默认目录)，点击 **开始采集** 即可授权所示目录并立即扫描。使用其他目录时，点击 **修改路径**，通过 **更换** 选择目录。启用后可在 **管理目录** 中增加目录或恢复默认值。停用会保留已选路径，重新开始时沿用。
+
 运行 `go run ./cmd/tokquill --help` 查看命令。全局参数放子命令前。`--json` 输出单个对象。示例使用已获授权的本地目录。
 
 ```sh

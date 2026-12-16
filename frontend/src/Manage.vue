@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
-import { Plus, FolderPlus, PackageOpen, RefreshCw, ShieldCheck, Trash2, Check, X } from '@lucide/vue'
+import { Plus, FolderOpen, PackageOpen, RefreshCw, ShieldCheck, Trash2, Check, X } from '@lucide/vue'
 import Segments from './Segments.vue'
 import {
   time,
@@ -45,6 +45,22 @@ const settings = ref<Settings>(),
   selected = ref<Agent>(),
   paths = ref<string[]>([])
 const shared = ref(false)
+const directoryError = ref('')
+const selectedDefault = computed(() =>
+  selected.value && settings.value?.default_dirs[selected.value.agent_id],
+)
+function directories(a: Agent) {
+  const saved = settings.value?.config.agents[a.agent_id]?.roots ?? []
+  if (saved.length) return saved.map((root) => root.path)
+  const fallback = settings.value?.default_dirs[a.agent_id]
+  return fallback ? [fallback] : []
+}
+function restoreDefault() {
+  if (!selectedDefault.value) return
+  paths.value = [selectedDefault.value]
+  shared.value = false
+  directoryError.value = ''
+}
 const step = ref(''),
   path = ref(''),
   saving = ref(false),
@@ -88,13 +104,30 @@ async function load() {
   }
 }
 onMounted(() => { void load() })
-async function choose() {
+async function choose(index = paths.value.length) {
   try {
     const p = await props.api.pick()
-    if (p && !paths.value.includes(p)) paths.value.push(p)
-  } catch (e) {
-    emit('error', e)
+    if (!p || p === paths.value[index]) return
+    if (paths.value.includes(p)) {
+      directoryError.value = '该目录已在列表中。'
+      return
+    }
+    paths.value[index] = p
+    directoryError.value = ''
+  } catch {
+    directoryError.value = '无法打开目录选择器，请重试。'
   }
+}
+
+// 只授权此刻展示的目录。旧配置或插件已变更时，由宿主拒绝本次请求。
+function start(a: Agent) {
+  if (saving.value || props.busy || !settings.value) return
+  selected.value = a
+  paths.value = directories(a)
+  shared.value = false
+  directoryError.value = ''
+  step.value = 'enable'
+  if (paths.value.length) void apply('enable', a.agent_id)
 }
 async function open(op: string, a?: Agent) {
   shared.value = false
@@ -108,11 +141,8 @@ async function open(op: string, a?: Agent) {
     }
     if (op === 'enable' && a) {
       if (!(await load())) return
-      paths.value = (settings.value?.config.agents[a.agent_id]?.roots ?? []).map((r) => r.path)
-      if (!paths.value.length) {
-        await choose()
-        if (!paths.value.length) return
-      }
+      paths.value = directories(a)
+      directoryError.value = ''
     }
     dialog.value?.showModal()
   } catch (e) {
@@ -125,6 +155,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
     emit('scan', id, true)
     return
   }
+  if (saving.value || (op === 'enable' && !settings.value)) return
   saving.value = true
   try {
     await props.api.call(op, {
@@ -139,8 +170,11 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       allow_shared_root: op === 'enable' && shared.value,
       interval: op === 'interval' ? seconds.value : 0,
       path: op === 'trust' ? path.value : '',
-      fingerprint: op === 'trust' ? plugin.value!.fingerprint : '',
+      fingerprint: op === 'trust'
+        ? plugin.value!.fingerprint
+        : op === 'enable' ? (settings.value?.fingerprints[id] ?? '') : '',
     })
+    dialog.value?.close()
     const messages: Record<string, string> = {
       trust: '已信任插件，请单独授权目录',
       revoke: '已撤销插件信任',
@@ -155,9 +189,21 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
     await load()
     emit('changed', op === 'enable' ? id : undefined)
   } catch (e) {
-    emit('error', e)
+    const code = (e as { code?: string })?.code
+    if (op === 'enable' && (code === 'SOURCE_DENIED' || code === 'ROOT_OVERLAP')) {
+      directoryError.value = code === 'SOURCE_DENIED'
+        ? '无法访问目录，请更换路径或检查目录权限。'
+        : '目录重复、嵌套或受保护，请核对授权范围。'
+      if (dialog.value && !dialog.value.open) dialog.value.showModal()
+    } else {
+      dialog.value?.close()
+      if (code === 'CONFIG_CHANGED' || code === 'UNTRUSTED_PLUGIN') {
+        await load()
+        emit('changed')
+      }
+      emit('error', e)
+    }
   } finally {
-    dialog.value?.close()
     saving.value = false
   }
 }
@@ -171,9 +217,9 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         <button v-if="section.kind === 'custom'" :disabled="saving" @click="open('trust')">
           <PackageOpen />导入本地插件
         </button>
-        <span v-else class="muted small">实验性适配 · 仅扫描已授权目录</span>
+        <span v-else class="muted small">实验性适配 · 开始采集即授权下方所示目录</span>
       </div>
-      <div v-for="a in section.items" :key="a.agent_id" class="source">
+      <div v-for="a in section.items" :key="a.agent_id" class="source" role="group" :aria-label="a.name">
         <div class="identity">
           <strong class="selectable">{{ a.name }}</strong>
           <p v-if="section.kind === 'custom'" class="selectable">{{ a.agent_id }} · v{{ a.version }}</p>
@@ -182,13 +228,15 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
           <div class="state">
             <Check v-if="a.trusted && a.enabled && a.authorized && !a.issue" />
             {{ !a.trusted ? '未信任' : !a.enabled ? '已停用' : a.authorized ? '已启用' : '待授权' }}
-            <span class="muted small">{{ a.roots }} 个目录</span>
+            <span v-if="a.roots !== '0'" class="muted small">{{ a.roots }} 个目录</span>
+            <span v-else-if="settings?.default_dirs[a.agent_id]" class="muted small">默认目录</span>
           </div>
+          <template v-if="settings">
+            <code class="root" v-for="dir in directories(a)" :key="dir">{{ dir }}</code>
+            <p v-if="a.trusted && !directories(a).length">默认目录不可用，请手动选择。</p>
+          </template>
           <p v-if="a.issue" class="issue selectable">{{ a.issue }}</p>
           <p v-else-if="latest(a)">上次成功 {{ time(String(latest(a))) }} UTC</p>
-          <p v-else-if="a.agent_id === 'builtin.codex'">建议选择 <code>~/.codex/sessions</code></p>
-          <p v-else-if="a.agent_id === 'builtin.claude-code'">建议选择 <code>~/.claude/projects</code></p>
-          <p v-else>暂无扫描记录</p>
         </div>
         <div class="actions">
           <button
@@ -202,8 +250,15 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             <RefreshCw />
           </button>
           <button v-if="a.trusted" :disabled="saving" @click="open('enable', a)">
-            <FolderPlus />{{ a.enabled ? '管理目录' : '选择目录' }}
+            <FolderOpen />{{ a.enabled ? '管理目录' : '修改路径' }}
           </button>
+          <button
+            v-if="a.trusted && (!a.enabled || !a.authorized) && directories(a).length"
+            class="primary"
+            :disabled="saving || busy"
+            :title="'授权所示目录并开始采集 ' + a.name"
+            @click="start(a)"
+          >开始采集</button>
           <button v-if="a.enabled" :disabled="saving" @click="apply('disable', a.agent_id)">
             停用
           </button>
@@ -318,6 +373,8 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       <template v-if="step === 'trust' && plugin">
         <strong>{{ plugin.display_name }} · {{ plugin.version }}</strong>
         <p class="selectable">{{ plugin.agent_id }} · {{ plugin.entry }}</p>
+        <p>默认目录（相对用户主目录）</p>
+        <code>{{ plugin.default_dir }}</code>
         <p>复合指纹 SHA-256</p>
         <code class="fingerprint">{{ plugin.fingerprint }}</code>
         <p>签名检查 · {{ plugin.signature === 'intact' ? '校验通过，仍需核实发布者' : '未验证' }}</p>
@@ -329,12 +386,23 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         <strong>{{ selected?.name }}</strong>
         <p>确认后将用以下列表替换全部授权目录，并立即扫描。</p>
         <div class="path" v-for="(p, i) in paths" :key="p">
-          <code>{{ p }}</code>
-          <button class="icon" aria-label="移除目录" :disabled="saving" @click="paths.splice(i, 1)">
+          <code class="grow">{{ p }}</code>
+          <button class="link" :disabled="saving" @click="choose(i)">更换</button>
+          <button class="icon" aria-label="移除目录" :disabled="saving" @click="paths.splice(i, 1); directoryError = ''">
             <Trash2 />
           </button>
         </div>
-        <button :disabled="saving" @click="choose"><Plus />添加目录</button>
+        <div class="actions">
+          <button :disabled="saving" @click="choose()"><Plus />添加目录</button>
+          <button
+            v-if="selectedDefault"
+            class="link"
+            :disabled="saving || (paths.length === 1 && paths[0] === selectedDefault)"
+            :title="selectedDefault"
+            @click="restoreDefault"
+          >恢复默认目录</button>
+        </div>
+        <p v-if="directoryError" class="issue" role="alert">{{ directoryError }}</p>
         <label class="shared">
           <input type="checkbox" v-model="shared" :disabled="saving" />
           允许与其他 Agent 共用目录，可能重复统计同一份用量
@@ -351,7 +419,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       <button autofocus :disabled="saving" @click="dialog?.close()">取消</button>
       <button
         :class="step === 'revoke' ? 'danger' : 'primary'"
-        :disabled="saving || (step === 'enable' && !paths.length) || (step === 'rescan' && busy)"
+        :disabled="saving || (step === 'enable' && (!paths.length || busy)) || (step === 'rescan' && busy)"
         @click="apply(step)"
       >
         {{ saving ? '正在保存…' : confirmLabels[step] }}
@@ -410,6 +478,9 @@ p:not(:first-child) {
 }
 .issue {
   color: var(--amber);
+}
+.state {
+  flex-wrap: wrap;
 }
 .state svg {
   width: 15px;
@@ -494,8 +565,19 @@ dialog::backdrop {
 .path .icon:hover {
   color: var(--danger);
 }
-.path + button {
+.root {
+  display: block;
   margin-top: 4px;
+  color: var(--muted);
+  unicode-bidi: isolate;
+}
+.dialogbody .issue {
+  color: var(--amber);
+  margin-top: 10px;
+}
+.dialogbody .actions {
+  justify-content: space-between;
+  margin-top: 10px;
 }
 .shared {
   font-size: var(--caption);

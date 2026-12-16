@@ -34,6 +34,8 @@ export type Status = {
 }
 export type Settings = {
   workspace: string
+  default_dirs: Record<string, string>
+  fingerprints: Record<string, string>
   config: { digest: string; agents: Record<string, { roots: { id: string; path: string }[] }> }
 }
 export type Plugin = {
@@ -43,6 +45,7 @@ export type Plugin = {
   fingerprint: string
   signature: string
   display_name: string
+  default_dir: string
 }
 export type Page = {
   rows: Record<string, string | null>[]
