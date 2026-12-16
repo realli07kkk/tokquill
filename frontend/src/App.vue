@@ -14,8 +14,9 @@ import {
   Square,
   X,
   AlertTriangle,
-  Feather,
-  ChevronDown,
+  HardDrive,
+  CloudOff,
+  FileLock,
 } from '@lucide/vue'
 import {
   day,
@@ -32,6 +33,8 @@ import Overview from './Overview.vue'
 import Segments from './Segments.vue'
 import Manage from './Manage.vue'
 import HistoryTable from './HistoryTable.vue'
+import AgentFilter from './AgentFilter.vue'
+import appIcon from '../../build/icon.svg'
 import './style.css'
 
 const props = defineProps<{ api: Backend }>()
@@ -269,7 +272,7 @@ function shortcut(event: KeyboardEvent) {
   const target = event.target
   if (
     target instanceof HTMLElement &&
-    target.matches('input:not([type=radio]), select, textarea, [contenteditable]')
+    target.matches('input:not([type=radio]), textarea, [contenteditable]')
   ) return
   if (event.key === 'Escape') {
     if (warning.value) warning.value = ''
@@ -354,10 +357,10 @@ onUnmounted(() => {
       </div>
     </aside>
     <main>
-      <header>
-        <div class="page-title">
+      <header :class="{ intro: firstRun }">
+        <div v-if="!firstRun" class="page-title">
           <h1>{{ pages[page] }}</h1>
-          <div v-if="hasFilters && !firstRun && span" class="dates">
+          <div v-if="hasFilters && span" class="dates">
             {{ start }}{{ end !== start ? ' – ' + end : '' }} UTC
           </div>
         </div>
@@ -369,15 +372,11 @@ onUnmounted(() => {
             <input type="date" aria-label="结束日" v-model="end" :aria-invalid="invalidRange" />
             UTC
           </div>
-          <label class="agentselect">
-            <select aria-label="筛选 Agent" v-model="filters.agent" @change="filters = { ...filters }">
-              <option value="">全部 Agent</option>
-              <option v-for="a in status?.agents" :key="a.agent_id" :value="a.agent_id">
-                {{ a.name }}
-              </option>
-            </select>
-            <ChevronDown />
-          </label>
+          <AgentFilter
+            :agents="status?.agents ?? []"
+            :model-value="filters.agent"
+            @update:model-value="filters = { ...filters, agent: $event }"
+          />
         </template>
         <button v-if="showScan" class="action" @click="cancelScan">
           <Square />停止扫描
@@ -424,13 +423,15 @@ onUnmounted(() => {
       >
         <template v-if="page === 0">
           <div v-if="firstRun" class="welcome">
-            <Feather aria-hidden="true" />
-            <h2>添加第一个 Agent</h2>
-            <p>
-              选择 Codex 或 Claude Code 的会话目录，也可以导入本地插件。<br />
-              仅保存用量和必要的元数据，原始日志留在原处。
-            </p>
-            <button class="primary" @click="page = 1">配置来源 <ChevronRight /></button>
+            <img :src="appIcon" width="96" height="96" alt="" draggable="false" />
+            <h1>欢迎使用 TokQuill</h1>
+            <p>尚未启用来源。添加 Codex、Claude Code 或本地插件，查看 Token 用量。</p>
+            <ul>
+              <li><HardDrive /><strong>仅限本机</strong>用量和必要的元数据保存在本机。</li>
+              <li><CloudOff /><strong>零联网</strong>内置采集和统计离线运行，无需登录。</li>
+              <li><FileLock /><strong>原文件只读</strong>只读取授权目录，不修改会话日志。</li>
+            </ul>
+            <button class="primary" @click="page = 1">配置第一个来源 <ChevronRight /></button>
           </div>
           <div v-else-if="loading" class="blank" role="status">正在读取用量…</div>
           <Overview

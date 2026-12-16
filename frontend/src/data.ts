@@ -114,7 +114,7 @@ export function series(rows: Bucket[], start: string, end: string) {
   })
 }
 
-export const rowHeight = 34
+export const rowHeight = 38
 export function windowRows(count: number, top: number, height: number) {
   const overscan = 5
   const start = Math.max(

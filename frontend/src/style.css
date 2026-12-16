@@ -31,7 +31,7 @@ input, code, .selectable, td:not(:has(button)) {
 ::selection {
   background: var(--highlight);
 }
-button, input, select {
+button, input {
   --wails-draggable: no-drag;
   font: inherit;
   font-variant-numeric: inherit;
@@ -43,7 +43,7 @@ button, input, select {
   padding: 0 10px;
   min-width: 0;
 }
-button, select, nav, header h1 {
+button, nav, header h1 {
   --default-contextmenu: hide;
   cursor: default;
 }
@@ -60,10 +60,10 @@ button {
 button:disabled {
   opacity: 0.48;
 }
-button:where(:enabled:hover), select:where(:enabled:hover) {
+button:where(:enabled:hover) {
   background: var(--well);
 }
-button:where(:enabled:active), select:where(:enabled:active) {
+button:where(:enabled:active) {
   background: var(--pressed);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -246,7 +246,7 @@ nav button:active {
   font-size: var(--caption);
   color: var(--muted);
 }
-.local svg, .chips svg, .activity svg, .agentselect svg {
+.local svg, .chips svg, .activity svg {
   width: 14px;
   height: 14px;
 }
@@ -298,24 +298,6 @@ header {
 .dates input {
   color: var(--text);
   padding-inline: 6px;
-}
-.agentselect {
-  --wails-draggable: no-drag;
-  display: flex;
-  position: relative;
-}
-.agentselect select {
-  appearance: none;
-  padding-right: 28px;
-  max-width: 154px;
-  text-overflow: ellipsis;
-}
-.agentselect svg {
-  position: absolute;
-  right: 8px;
-  top: calc(50% - 7px);
-  pointer-events: none;
-  color: var(--muted);
 }
 .action {
   border-radius: var(--pill);
@@ -407,11 +389,6 @@ main > .alert {
     order: 1;
   }
 }
-@media (max-width: 1020px) {
-  .agentselect select {
-    max-width: 128px;
-  }
-}
 @media (max-width: 920px) {
   .shell {
     grid-template-columns: 84px minmax(0, 1fr);
@@ -440,7 +417,11 @@ main > .alert {
 .content.history {
   display: flex;
   flex-direction: column;
-  padding: 0;
+  gap: 12px;
+}
+.history .alert {
+  border-radius: var(--radius);
+  padding-inline: 12px;
 }
 .history .blank {
   flex: 1;
@@ -452,10 +433,9 @@ main > .alert {
   flex: none;
   margin-top: auto;
   gap: 14px;
-  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--caption);
-  padding: 9px var(--gutter);
+  padding: 0 4px;
 }
 .pagination button {
   color: var(--text);
@@ -464,31 +444,59 @@ main > .alert {
 .pagination svg {
   width: 13px;
 }
+header.intro {
+  min-height: 44px;
+}
 .welcome {
-  min-height: 300px;
+  min-height: 390px;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
+  padding: 0 12px 30px;
   text-align: center;
 }
-.welcome > svg {
-  width: 44px;
-  height: 44px;
-  color: var(--accent);
-  stroke-width: 1.4;
-  margin-bottom: 8px;
+.welcome img {
+  filter: drop-shadow(0 5px 10px rgb(0 80 170 / 16%));
+  margin-bottom: 4px;
 }
-.welcome h2 {
-  font-size: var(--heading);
+.welcome h1 {
+  font-size: 1.625rem;
+  font-weight: 600;
 }
 .welcome p {
   font-size: var(--body);
-  line-height: 1.8;
+  line-height: 1.7;
+}
+.welcome ul {
+  margin: 18px 0 22px;
+  padding: 0;
+  display: grid;
+  gap: 17px;
+  list-style: none;
+  color: var(--muted);
+  text-align: left;
+}
+.welcome li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 20px 5.5em 1fr;
+  gap: 12px;
+}
+.welcome strong {
+  color: var(--text);
+  font-size: var(--label);
+}
+.welcome li svg {
+  width: 20px;
+  height: 20px;
+  color: var(--accent);
 }
 .welcome button {
-  margin-top: 10px;
-  padding-inline: 14px;
+  height: 40px;
+  padding-inline: 22px 16px;
+  border-radius: var(--pill);
+  font-size: var(--label);
 }

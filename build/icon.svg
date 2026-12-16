@@ -1,9 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" color="#0066cc">
-  <rect x="60" y="60" width="904" height="904" rx="213" fill="currentColor"/>
-  <g fill="#ffffff" stroke-linecap="round">
-    <path d="M304 692 318 525 Q324 478 366 436 L527 275 A161 161 0 0 1 768 487 L722 533 H594 L654 594 L583 657 Q553 688 490 691Z"/>
-    <path d="M295 712 618 389" stroke="currentColor" stroke-width="45"/>
-    <path d="M224 795 436 583" stroke="#ffffff" stroke-width="42"/>
-    <path d="M426 780H773" stroke="#ffffff" stroke-opacity=".68" stroke-width="35"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#1884ff"/>
+      <stop offset="1" stop-color="#0058cc"/>
+    </linearGradient>
+    <mask id="split" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="white"/>
+      <path d="M295 712 618 389" stroke="black" stroke-width="45" stroke-linecap="round"/>
+    </mask>
+    <filter id="relief" x="-20%" y="-20%" width="140%" height="145%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#002f83" flood-opacity=".26"/>
+    </filter>
+  </defs>
+  <rect x="60" y="60" width="904" height="904" rx="213" fill="url(#blue)"/>
+  <g fill="white" stroke-linecap="round" filter="url(#relief)">
+    <path mask="url(#split)" d="M304 692 318 525 Q324 478 366 436 L527 275 A161 161 0 0 1 768 487 L722 533 H594 L654 594 L583 657 Q553 688 490 691Z"/>
+    <path d="M224 795 436 583" stroke="white" stroke-width="42"/>
+    <path d="M426 780H773" stroke="white" stroke-opacity=".68" stroke-width="35"/>
   </g>
 </svg>

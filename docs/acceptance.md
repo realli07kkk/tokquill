@@ -19,7 +19,7 @@
 | A13 目标平台 | Apple Silicon 实机窗口、查询、目录选择、取消、退出和 ad hoc 签名。另三个目标编译通过 | Intel Mac、Windows 10/11 amd64 和 arm64 运行、安装、重定向、签名公证 |
 | A14 性能 | 本机百万条 CLI 基线、历史虚拟滚动、实际窗口切换 | 百万条 GUI 内存和响应、其他硬件阈值 |
 
-Go 工具链已执行 gofmt 检查、go mod verify、go vet、go test、go test -race，以及两个 Windows 目标的 production vet。示例在其独立 module 内通过 vet 和 test。前端通过 Vue 类型检查、三项 Node 测试、Vite 生产资源构建与 Playwright 合成页面检查。CI 尚未在线执行。
+Go 工具链已执行 gofmt 检查、go mod verify、go vet、go test、go test -race，以及两个 Windows 目标的 production vet。示例在其独立 module 内通过 vet 和 test。前端通过 Vue 类型检查、五项 Node 测试、Vite 生产资源构建与 Playwright 合成页面检查。桌面改版的实机与合成验证范围见[进度](progress.md#桌面改版--历史筛选和首次使用)。CI 尚未在线执行。
 
 ## 运行边界
 

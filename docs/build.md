@@ -46,6 +46,14 @@ $p.ExitCode
 
 退出窗口与扫描进程后删除应用包或 exe。用户工作区默认在 macOS 的 ~/Library/Application Support/TokQuill 或 Windows 的 %LOCALAPPDATA%\TokQuill。信任库 TokQuillHost 与工作区同级。更换工作区不迁移授权。删除应用不会移除统计、授权或插件副本。需要停止插件执行时先撤销信任。不要清理源日志。
 
+## 更新应用图标
+
+欢迎页直接引用 `build/icon.svg`。更新矢量稿后，将它按原始尺寸离线渲染为 1024 × 1024 透明 PNG，保留遮罩和阴影。把临时 PNG 路径传给 Wails 3.1.0，提交 SVG 和两种平台资源。日常打包直接读取已生成的资源。
+
+```sh
+wails3 generate icons -input "$png" -macfilename build/icon.icns -windowsfilename build/icon.ico
+```
+
 ## 发布门禁
 
 - 逐平台实测原生窗口、空工作区、拒绝目录、改授权、会话真实版本、插件超时和休眠恢复。
