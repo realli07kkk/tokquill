@@ -6,39 +6,27 @@ Codex、Claude Code 和 iCode 的明文游标从 v1 升到 v2。首次扫描时�
 
 ## Codex · experimental
 
-候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [初始协议](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs) 和 [持久化记录类型](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/history/src/rollout_payload.rs)。按格式筛选，明文 JSONL 和冷存储 `rollout-*.jsonl.zst` 同名时优先明文。跳过有效会话头之前的旧记录、无 ID 的旧头和未识别的元数据，继续寻找可用记录。world_state 与 Agent 间通信不参与计数。损坏的 JSON、非法计数和继承歧义仍会提示。
-
-本地持久化线程优先读取 `token_usage_record` 的 `payload.usage`，以线程和响应 ID 去重。从首条本线程响应开始不再累加 `event_msg.token_count`，跨扫描保留选择。以第一个有效会话头为准，分叉、继承或内嵌父线程头之后只接受本线程响应，无法归属的旧快照跳过。普通线程此前的累计快照按 session_meta.id 和累计输入、输出去重，逐项验证差量与最近用量。回退或缺口会重建基线并提示。推理不重复计，缺写缓存时普通输入和缓存写为未知。明文和压缩流均可略过已识别的超长非用量消息，计量记录仍限 16 MiB。已核对开源 app-server 本地存储路径，未对账个人桌面会话或云端线程。
+`builtin.codex` 处理桌面版与 CLI 在授权目录落盘的会话，支持明文和 Zstandard 冷文件。逐响应记录与对应快照只算一次。旧分叉中无法归属的快照可能整段跳过。非计量大消息不会阻塞后面的用量，无法识别的超长行仍会提示。未对账实际账单、远程线程和未落盘会话。见[线程、分叉和快照契约](agent-contracts.md#codex)。
 
 ## Claude Code · experimental
 
-建议 ~/.claude/projects，递归覆盖主会话和子目录。参考 [会话存储](https://code.claude.com/docs/en/how-claude-code-works) 和 [缓存语义](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。只计带 requestId、message.id、用量对象和已知终态的 assistant 响应。身份不全、流式片段和不兼容记录跳过，不降低当前格式的覆盖。合法终态的计数全未知、计数非法或时间损坏仍提示。输入、缓存读、缓存创建分别累计。同一身份不同事实拒绝覆盖。未对账真实客户端会话，公开 API 不保证 JSONL 结构。
+`builtin.claude-code` 覆盖主会话和子目录。只统计身份与用量齐备的终态响应，无身份的老消息和流式片段跳过。已识别的用量对象全未知、计数非法或时间损坏仍提示。公开 API 不保证本地日志结构。见[响应终态契约](agent-contracts.md#claude-code)。
 
 ## iCode · experimental
 
-`builtin.icode` 参照 iCode-TUI 0.40.0 的轨迹写入器和用量报表。读取各会话的 `trajectory/events.jsonl`，跳过隐藏目录、待删除会话和其他日志。只计 `model.exchange.finished` 的规范化用量，包含子 Agent、辅助调用和已发生用量的失败尝试。按会话和操作去重，无操作号时使用事件号。时点取请求结束时间。用量按 UTC 日归属，含读缓存，与 iCode 按本地日期展示的新增 Token 不同。
-
-输入合计已含缓存，读写两项齐备时才拆出普通输入。输出已含推理。使用响应模型或请求模型、请求耗时及已有工作区指纹的摘要，不读取项目路径或指纹密钥。保留最近 31 个带项目的轮次映射，未匹配时沿用最近工作区。跳过旧结构、无规范化用量块或明确未上报且无计数的终态。有用量的失败调用照计。轨迹缺口、v1 用量块无计数且未标明不可用、非法计数仍降级覆盖。未来版本停止当前文件。仅合成验证，未使用个人会话对账。
+`builtin.icode` 只计会话轨迹中的规范化用量，包括有计数的失败、子 Agent 与辅助调用。跳过不兼容的旧结构及明确未上报的空终态。轨迹缺口、无法解释的空计数和未来版本仍提示。用量按 UTC 日归属并含缓存，与 iCode 按本地日期展示的新增 Token 不同。见[轨迹契约](agent-contracts.md#icode)。
 
 ## ZCode · experimental
 
-`builtin.zcode` 以本地最新公开源码 ZCode 4.2.0（CLI 0.18.4）的模型用量写入器为准。授权含 `db.sqlite` 的目录，只查该文件的 `model_usage` 和关联项目标识。按会话和请求行 ID 去重，取请求开始时间、模型及总耗时。包含报告用量的失败和取消请求，跳过运行中记录。轮次、工具、推理和重试次数字段不重复累计。
-
-输入列为含缓存合计，显式零输入且读写缓存齐备时采用缓存和。用量 JSON 区分未上报和明确为零，缺字段且数据库默认填零时仍为未知。与 ZCode 按任务计算的上下文增量口径不同。支持活动 WAL、关库、原地完成与重放。自定义数据库需手动选择同名文件所在目录，不读取客户端配置或备份。仅合成验证。
+`builtin.zcode` 只统计模型请求。支持活动 WAL、关库、请求原地完成与重放。跳过运行中的记录，保留有用量的失败和取消请求。与 ZCode 按任务计算的上下文增量口径不同。自定义数据库需选择含 `db.sqlite` 的目录，不读取客户端配置或备份。见[请求表与默认零值契约](agent-contracts.md#zcode)。
 
 ## DeepSeek Harness · experimental
 
-`builtin.deepseek-harness` 参照 0.3.0-rc.2 的默认 JSONL 后端。每个会话只取最高规范版本的 `session[.vN].jsonl[.zstd]`。当前版本为 v4，支持多帧 Zstandard 和明文，能读取 v0–v3 中使用相同用量字段的记录。拒绝未来版本、同代编码冲突、损坏压缩帧和无法确定继承边界的分叉。压缩尾帧未写完时保留原进度，补齐后复扫。限制单行 16 MiB、单会话解压后小于 1 GiB、至多 10 万条结算。
-
-按会话、轮次、步骤及重试链和序号识别请求。消息用量优先，否则取流中最后一个用量样本，结算和流片段不累加。另计有用量的摘要请求。分叉按最后一个带继承标记的边界切分，早期格式按逻辑事件序号跳过继承前缀。普通输入不含缓存，明确的请求总量和输出可确定输入合计。推理不再另加。未对账个人会话，不覆盖独立可选的 SQLite 后端及所有旧版迁移变体。
+`builtin.deepseek-harness` 读取默认 JSONL 后端及多帧 Zstandard 文件，当前最高为 v4。可读 v0–v3 中使用相同用量字段的记录，迁移并存时只取最高代。压缩尾帧未写完时保留原进度，补齐后复扫。未覆盖可选的独立 SQLite 后端及所有旧迁移变体。见[重试、继承与压缩契约](agent-contracts.md#deepseek-harness)。
 
 ## Antigravity · experimental
 
-`builtin.antigravity` 默认使用桌面版会话目录。只读当前目录中以会话 UUID 命名的 SQLite 库，按响应 ID 关联生成用量与步骤时间，并跨库去重。优先使用请求时间，无请求时间时取同一响应的步骤创建时间。不以文件修改时间补齐。项目标识只保存摘要，时延使用同一步骤开始到生成完成的时间，支持延后绑定。未读取配额，不需要运行客户端。
-
-参考 [Token Monitor 的本地会话解析](https://github.com/Javis603/token-monitor/blob/72462e8199f4abaa0c79dc36223ee59a9868a38b/src/shared/providers/antigravity/sessionDetail.js)，结合 macOS 桌面版 2.41.1 的本地元数据结构核对。输入与缓存分列，输出合计和可见输出加思考取较大值。已有用量记录中省略的普通 protobuf 缓存标量按零值处理。缺少全部计数、响应 ID 或可核验时间时跳过并降低覆盖。每条元数据限 16 MiB，不读对话正文列。
-
-IDE 和 CLI 使用同类会话库时，可添加各自的 `~/.gemini/antigravity-ide/conversations` 和 `~/.gemini/antigravity-cli/conversations`。旧版 `.pb` 文件不在离线解析范围内。混合目录保留可读库的统计并提示部分覆盖，只有旧版文件时报告不支持。未验证不同版本、配置迁移或在线账单。
+`builtin.antigravity` 默认读取桌面版会话库，按响应去重并支持延后补充耗时。无需运行客户端，不读配额或对话正文。IDE 和 CLI 使用同类会话库时，可另行添加各自的 `~/.gemini/antigravity-ide/conversations` 和 `~/.gemini/antigravity-cli/conversations`。仅含旧版 `.pb` 时报告不支持。混合目录保留可读数据并提示部分覆盖。未验证不同版本、配置迁移或在线账单。见[生成记录与步骤关联契约](agent-contracts.md#antigravity)。
 
 ## 桌面显示与操作
 

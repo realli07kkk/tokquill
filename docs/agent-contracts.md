@@ -15,12 +15,7 @@
 | DeepSeek Harness | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness/commit/3c8592f5417a5cb74e52832ac656260f3a3b58ee) · `3c8592f5417a5cb74e52832ac656260f3a3b58ee` | 对应初次接入版本标签 `dsh-v0.3.0-rc.2`，核对 JSONL 后端与用量投影 |
 | Antigravity | 2026-12-16 22:39 首次接入，macOS 桌面 2.41.1。2026-12-17 复核读取器 | 闭源。另有公开参考 [Javis603/token-monitor](https://github.com/Javis603/token-monitor/commit/72462e8199f4abaa0c79dc36223ee59a9868a38b) · `72462e8199f4abaa0c79dc36223ee59a9868a38b`，仅代表该参考实现 |
 
-### 首次接入时的证据
-
-- Codex 最初引用的 `rust-v0.100.0` 指向 [8272f9a71ee7364d8de992418103628f8a17eb6f](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs)。当时另一处链接指向浮动的 main，无法从链接还原当时的远端提交。接入时本地检出和本次首次复核的 [4ef836f883c38ba6d39e6920f335ce6452b7de33](https://github.com/openai/codex/blob/4ef836f883c38ba6d39e6920f335ce6452b7de33/codex-rs/history/src/rollout_payload.rs) 已有 world_state。本次在更新后的 93fa3c4d 上继续核对逐响应记录。没有把任一本地检出认定为桌面安装包的构建提交。
-- iCode 的 `v0.40.0` 标签指向 `3941a5ea858e8bdc17c5d9d1469ef9908836f621`。初次接入时本地 HEAD 已是表中的 3a80c76f。两者在轨迹目录、模型回调和用量报表上没有差异。ZCode 以当时检出的 82a618d4 为准，其最近标签不能代表包内版本。
-- DeepSeek Harness 接入时本地 HEAD 为 `5cbf6b8d614020bb10f4c1343b0f26c61a40767f`。和表中发布标签相比，本节列出的写入及计量文件无变化。原记录只固定了版本，后续从该标签提交追踪即可。
-- 闭源来源的首次时间取自 TokQuill 的本地接入提交，Claude Code 为 `8a67e4e`，Antigravity 为 `e6c0a39`。时间表示接入记录，不代表客户端发布时间。
+[首次接入时的证据](#首次接入时的证据)保留初始版本、标签与当时检出的差异。
 
 ## 通用读写边界
 
@@ -136,3 +131,12 @@ git diff "$base" HEAD -- codex-rs/history/src/rollout_payload.rs codex-rs/protoc
 | Antigravity | 记录客户端版本和核对日期，另在 Token Monitor 中比较 `src/shared/providers/antigravity/sessionDetail.js` | 步骤重复计数、延后关联、字段含义变化 |
 
 修改时在临时目录构造能区分改前和改后的最小样本，至少覆盖合法计数、零和未知、旧记录夹在新记录之间、追加、重复、重放、错误和隐私。先跑对应模块，再跑整体检查。若事件身份或游标语义变化，补充升级与回退用例。核对后同步更新本页 SHA 或闭源核对日期、[兼容矩阵](compatibility.md)及[进度](progress.md)，保留旧基线来源。不要提交真实日志、用户路径或私有样本。
+
+## 首次接入时的证据
+
+2026-12-16 接入，2026-12-17 归档。
+
+- Codex 最初引用的 `rust-v0.100.0` 指向 [8272f9a71ee7364d8de992418103628f8a17eb6f](https://github.com/openai/codex/blob/8272f9a71ee7364d8de992418103628f8a17eb6f/codex-rs/protocol/src/protocol.rs)。当时另一处链接指向浮动的 main，无法从链接还原当时的远端提交。接入时本地检出和本次首次复核的 [4ef836f883c38ba6d39e6920f335ce6452b7de33](https://github.com/openai/codex/blob/4ef836f883c38ba6d39e6920f335ce6452b7de33/codex-rs/history/src/rollout_payload.rs) 已有 world_state。本次在更新后的 93fa3c4d 上继续核对逐响应记录。没有把任一本地检出认定为桌面安装包的构建提交。
+- iCode 的 `v0.40.0` 标签指向 `3941a5ea858e8bdc17c5d9d1469ef9908836f621`。初次接入时本地 HEAD 已是表中的 3a80c76f。两者在轨迹目录、模型回调和用量报表上没有差异。ZCode 以当时检出的 82a618d4 为准，其最近标签不能代表包内版本。
+- DeepSeek Harness 接入时本地 HEAD 为 `5cbf6b8d614020bb10f4c1343b0f26c61a40767f`。和表中发布标签相比，本节列出的写入及计量文件无变化。原记录只固定了版本，后续从该标签提交追踪即可。
+- 闭源来源的首次时间取自 TokQuill 的本地接入提交，Claude Code 为 `8a67e4e`，Antigravity 为 `e6c0a39`。时间表示接入记录，不代表客户端发布时间。
