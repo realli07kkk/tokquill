@@ -1,0 +1,9 @@
+# 内置来源兼容性
+
+仅选择会话日志目录。原始 JSON 只在解析过程中短暂存在。默认不按版本自动勾选目录。experimental 表示基于公开资料的合成用例通过，尚未用获准的真实版本对账。
+
+## Codex · experimental
+
+候选目录为 CODEX_HOME 下的 sessions 和 archived_sessions，默认根 ~/.codex。参考 [rust-v0.100.0 协议](https://github.com/openai/codex/blob/rust-v0.100.0/codex-rs/protocol/src/protocol.rs) 和 [累计与上下文填充](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs)。测试基线是字段形状，不承诺该版本的每个变体。
+
+按 session_meta.id 摘要和累计输入、输出序列去重。首次须累计与最近值相符，以后逐项验证差量与最近值。忽略重复、推理子项和上下文长度。缺写缓存时普通输入和缓存写为未知。turn_context 变更只影响后续增量。模型通过已提交元数据偏移恢复。无法证明继承范围的分叉会话暂不计入。回退、缺口只重建基线并降级。未验证 Windows 和 macOS 的真实会话。
