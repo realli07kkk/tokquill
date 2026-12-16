@@ -62,3 +62,25 @@ func TestAppend(t *testing.T) {
 		scan(0)
 	}
 }
+
+func TestStopBeforeUnsupported(t *testing.T) {
+	root := core.Root{ID: "root", Path: t.TempDir()}
+	d, e := storage.Open(t.Context(), t.TempDir(), true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	a := JSONL{core.Descriptor{ID: "builtin.test", Identity: 1, State: 1}, func() Parser { return record{} }}
+	if e = os.WriteFile(filepath.Join(root.Path, "events.jsonl"), []byte("id1\nunknown\nid2\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for i := range 2 {
+		s, e := d.Start(t.Context(), a.Info, root.ID, false, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = a.Scan(t.Context(), root, s); e != core.Code("BAD_FORMAT") || s.Inserted != int64(1-i) || s.Duplicates != 0 {
+			t.Fatal("invalid cursor at format boundary", i, s.Counts, e)
+		}
+	}
+}

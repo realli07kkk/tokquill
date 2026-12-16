@@ -22,6 +22,7 @@ const maxLine = 16 << 20
 
 type Parser interface {
 	Restore([]string, func(int64) ([]byte, error)) error
+	// 返回错误时不得推进状态，读取器会先提交此前已经确认的行。
 	Line([]byte, int64) (*core.Event, string, error)
 	State() []string
 }
@@ -223,11 +224,14 @@ func scanFile(ctx context.Context, s agent.Sink, f *os.File, size int64, src cor
 		var ev *core.Event
 		var code string
 		if !utf8.Valid(raw) {
-			code = "MALFORMED_RECORD"
+			e = core.Code("BAD_FORMAT")
 		} else {
 			ev, code, e = parser.Line(raw, at)
 		}
 		if e != nil {
+			if err := flush(); err != nil {
+				return err
+			}
 			return e
 		}
 		if code != "" {
