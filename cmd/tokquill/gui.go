@@ -1,0 +1,42 @@
+//go:build production || bindings
+
+package main
+
+import (
+	"github.com/realli07kkk/tokquill/frontend"
+	"github.com/realli07kkk/tokquill/internal/core"
+	"github.com/realli07kkk/tokquill/internal/desktop"
+	"github.com/realli07kkk/tokquill/internal/platform"
+	"github.com/realli07kkk/tokquill/internal/service"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"log/slog"
+)
+
+func init() { desktopEntry = runWindow }
+func runWindow(s *service.Service) error {
+	l, e := platform.Lock(s.Config.Work, "instance")
+	if e != nil {
+		return e
+	}
+	defer l.Close()
+	var app *application.App
+	bridge, stop := desktop.New(s, func() string {
+		path, e := app.Dialog.OpenFile().CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
+		if e != nil {
+			return ""
+		}
+		return path
+	})
+	defer stop()
+	app = application.New(application.Options{
+		Name: "TokQuill", Logger: slog.New(slog.DiscardHandler),
+		Services: []application.Service{application.NewService(bridge)},
+		Assets:   application.AssetOptions{Handler: application.BundledAssetFileServer(frontend.Files), DisableLogging: true},
+		Mac:      application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}, OnShutdown: stop,
+	})
+	app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "TokQuill", URL: "/", Width: 1240, Height: 815, MinWidth: 940, MinHeight: 650, ZoomControlEnabled: true, DevToolsEnabled: false, BackgroundColour: application.NewRGB(248, 249, 252)})
+	if app.Run() != nil {
+		return core.Code("DESKTOP_UNAVAILABLE")
+	}
+	return nil
+}

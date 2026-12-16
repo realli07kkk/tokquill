@@ -9,11 +9,11 @@ import (
 	"time"
 )
 
-var desktop cli.Desktop
+var desktopEntry cli.Desktop
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	rc := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, builtin.Registry(), desktop, time.Now)
+	rc := cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, builtin.Registry(), desktopEntry, time.Now)
 	stop()
 	os.Exit(rc)
 }
