@@ -147,3 +147,13 @@ func Install(host, dir, fp string) (Package, error) {
 	}
 	return Installed(host, p.ID, fp)
 }
+
+// Metadata 只用于列出登记的清单。每次执行前仍须完整复核二进制。
+func Metadata(path string) (protocol.Manifest, bool) {
+	b, e := platform.Read(path, 16384)
+	if e != nil {
+		return protocol.Manifest{}, false
+	}
+	m, e := protocol.DecodeManifest(b)
+	return m, e == nil
+}

@@ -3,3 +3,14 @@
 Windows 与 macOS 本地 Agent 用量统计。按 UTC 日聚合，保留最近 30 个 UTC 日期的明细。默认关闭所有来源，应用无配额、远程价格和遥测服务。
 
 [开发与验收](docs/README.md) · [设计](docs/design.md) · [外部插件](docs/plugins.md) · [进度](docs/progress.md)
+
+运行 `go run ./cmd/tokquill --help` 查看命令。全局参数放子命令前。`--json` 输出单个对象。示例使用已获授权的本地目录。
+
+```sh
+tokquill agents enable builtin.codex --root /path/to/sessions
+tokquill rescan --agent builtin.codex
+tokquill overview --group-by model
+tokquill recent events --limit 20
+```
+
+`agents enable` 可重复指定 `--root`，每次替换全部目录。`rescan --agent ID --replay` 只重建进度。`plugins inspect DIR` 展示指纹后，在确认可信的前提下使用 `plugins trust DIR --fingerprint SHA256`，再单独授权。`plugins revoke ID` 取消执行并保留历史。
