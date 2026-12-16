@@ -178,25 +178,37 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		return p, nil
 	case "revoke":
 		return nil, s.Config.Register(r.ID, "")
-	case "enable", "disable":
-		if r.ID == "" || r.Op == "enable" && len(r.Paths) == 0 {
+	case "settings":
+		return s.settings()
+	case "enable", "enable-default", "disable":
+		if r.ID == "" || r.Op == "enable" && len(r.Paths) == 0 || r.Op == "enable-default" && len(r.Paths) != 0 {
 			return nil, core.Invalid
 		}
 		t, e := s.Config.Trust()
 		if e != nil {
 			return nil, e
 		}
-		if r.Op == "enable" {
+		if r.Op == "disable" {
+			r.Paths = nil
+		} else {
+			if r.Fingerprint != "" && r.Fingerprint != t.Installed[r.ID] {
+				return nil, core.Untrusted
+			}
 			if _, e = s.adapter(r.ID, t); e != nil {
 				return nil, e
 			}
-		} else {
-			r.Paths = nil
+			if r.Op == "enable-default" {
+				root := s.defaultDirectory(r.ID, t)
+				if root == "" {
+					return nil, core.Code("NO_DEFAULT_DIR")
+				}
+				r.Paths = []string{root}
+			}
 		}
 		if e = s.Config.UpdateRoots(r.ID, t.Installed[r.ID], r.Paths, r.Digest, r.AllowShared); e != nil {
 			return nil, e
 		}
-		return map[string]any{"agent_id": r.ID, "enabled": r.Op == "enable"}, nil
+		return map[string]any{"agent_id": r.ID, "enabled": r.Op != "disable"}, nil
 	case "interval":
 		return nil, s.Config.Interval(r.Digest, r.Interval)
 	case "rescan":

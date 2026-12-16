@@ -55,6 +55,19 @@ func (d Directories) Resolve() string {
 			_, dir, _ = strings.Cut(dir, "/")
 		}
 	}
+	return localDirectory(base, dir)
+}
+
+// HomeDirectory 只接受插件声明的相对子目录，不从插件读取环境变量名。
+func HomeDirectory(dir string) string {
+	home, _ := os.UserHomeDir()
+	if !ValidDirectory(dir) {
+		return ""
+	}
+	return localDirectory(home, dir)
+}
+
+func localDirectory(base, dir string) string {
 	if !filepath.IsAbs(base) || strings.HasPrefix(filepath.ToSlash(base), "//") || strings.ContainsAny(base, "\x00\r\n") {
 		return ""
 	}

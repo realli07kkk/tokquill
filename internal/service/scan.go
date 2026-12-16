@@ -41,7 +41,7 @@ func Exit(e error) int {
 	switch Code(e) {
 	case core.Invalid, "INVALID_CURSOR":
 		return 2
-	case core.Config, core.Untrusted, core.Incompatible, "CONFIG_CHANGED", "ROOT_OVERLAP", "INCOMPATIBLE_STATE":
+	case core.Config, core.Untrusted, core.Incompatible, "CONFIG_CHANGED", "NO_DEFAULT_DIR", "ROOT_OVERLAP", "INCOMPATIBLE_STATE":
 		return 3
 	case core.Busy, "LOCK_TIMEOUT":
 		return 5

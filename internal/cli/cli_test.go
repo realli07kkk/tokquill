@@ -100,7 +100,7 @@ func TestTwoPaths(t *testing.T) {
 		run := func(exit int, args ...string) json.RawMessage {
 			t.Helper()
 			cmd := exec.Command(os.Args[0], append([]string{"-test.run=TestCLIHelper", "--", "--workspace", work, "--json"}, args...)...)
-			cmd.Env = append(os.Environ(), "TQ_CHILD=1", "HOME="+base, "LOCALAPPDATA="+base, "XDG_CONFIG_HOME="+base)
+			cmd.Env = append(os.Environ(), "TQ_CHILD=1", "HOME="+base, "USERPROFILE="+base, "LOCALAPPDATA="+base, "XDG_CONFIG_HOME="+base)
 			var out, errout bytes.Buffer
 			cmd.Stdout = &out
 			cmd.Stderr = &errout
@@ -124,6 +124,19 @@ func TestTwoPaths(t *testing.T) {
 			json.Unmarshal(run(0, "plugins", "inspect", dir), &p)
 			run(0, "plugins", "trust", dir, "--fingerprint", p.Fingerprint)
 		}
+		sub := ".test"
+		if id == "custom.example.toy" {
+			sub = ".toy"
+		}
+		defaultRoot := filepath.Join(base, sub, "logs")
+		if err := os.CopyFS(defaultRoot, os.DirFS(root)); err != nil {
+			t.Fatal(err)
+		}
+		run(0, "agents", "enable", id, "--default")
+		run(0, "rescan", "--agent", id)
+		if !bytes.Contains(run(0, "recent", "events"), []byte(`"latency_ms":87`)) {
+			t.Fatal("default directory did not collect events")
+		}
 		run(0, "agents", "enable", id, "--root", root)
 		run(2, "rescan", "--replay")
 		run(0, "rescan")
@@ -146,6 +159,18 @@ func TestTwoPaths(t *testing.T) {
 		data = run(0, "overview", "--from", "2025-01-01", "--to", "2025-01-02")
 		if !bytes.Contains(data, []byte(`"event_count":1`)) || !bytes.Contains(data, []byte(`"output":{"sum":7`)) {
 			t.Fatal(string(data))
+		}
+	}
+}
+
+func TestDefaultFlag(t *testing.T) {
+	args := []string{"agents", "enable", "builtin.codex"}
+	if r, err := Parse(append(args, "--default")); err != nil || r.Op != "enable-default" || len(r.Paths) != 0 {
+		t.Fatal("explicit default", err)
+	}
+	for _, invalid := range [][]string{nil, {"--default", "--root", "other"}, {"--root", "other", "--default"}, {"--default=false"}} {
+		if _, err := Parse(append(args, invalid...)); err != core.Invalid {
+			t.Fatal("ambiguous or missing root")
 		}
 	}
 }

@@ -54,9 +54,6 @@ func (b *Bridge) worker(q chan *task) {
 			}
 			if t.req.Op == "rescan" {
 				t.out = b.scan(t.req)
-			} else if t.req.Op == "settings" {
-				c, e := b.s.Config.Load()
-				t.out = cli.Wrap(map[string]any{"workspace": b.s.Config.Work, "config": c}, e)
 			} else {
 				t.out = cli.Wrap(b.s.Do(b.ctx, t.req))
 				if t.out.OK && (t.req.Op == "disable" || t.req.Op == "revoke") {

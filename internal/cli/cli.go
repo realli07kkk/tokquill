@@ -20,7 +20,7 @@ const Usage = `TokQuill  本地 Agent 用量统计
 tokquill [--workspace DIR] [--json] [命令]
 
   status | agents | plugins list
-  agents enable ID --root DIR [--root DIR ...] [--allow-shared-root]
+  agents enable ID (--default | --root DIR [--root DIR ...]) [--allow-shared-root]
   agents disable ID
   plugins inspect DIR
   plugins trust DIR --fingerprint SHA256
@@ -49,7 +49,7 @@ func Wrap(data any, e error) Envelope {
 	if e != nil {
 		code := service.Code(e)
 		msg := map[int]string{1: "内部错误", 2: "请检查命令参数", 3: "请检查配置、版本与授权", 5: "工作区忙，请稍后重试", 6: "数据库或数据完整性错误", 7: "来源扫描未完成"}[service.Exit(e)]
-		if v := map[core.Code]string{core.Untrusted: "插件或目录未获授权，请重新核对", core.Config: "配置无效，请检查版本和文件权限", "CONFIG_CHANGED": "设置已被修改，请刷新", "ROOT_OVERLAP": "目录重复或嵌套，请分开授权", core.Denied: "无法访问所选目录", core.Incompatible: "版本或数据库结构不兼容"}[code]; v != "" {
+		if v := map[core.Code]string{core.Untrusted: "插件或目录未获授权，请重新核对", core.Config: "配置无效，请检查版本和文件权限", "CONFIG_CHANGED": "设置已被修改，请刷新", "ROOT_OVERLAP": "目录重复或嵌套，请分开授权", "NO_DEFAULT_DIR": "默认目录不可用，请自行指定目录", core.Denied: "无法访问所选目录", core.Incompatible: "版本或数据库结构不兼容"}[code]; v != "" {
 			msg = v
 		}
 		out.Error = &Problem{code, msg, service.Exit(e) == 5}
@@ -69,6 +69,7 @@ func Parse(args []string) (r service.Request, err error) {
 	r.Op = args[0]
 	args = args[1:]
 	f := flags()
+	var useDefault bool
 	switch r.Op {
 	case "status":
 	case "agents", "plugins":
@@ -93,6 +94,7 @@ func Parse(args []string) (r service.Request, err error) {
 		case "agents enable", "agents disable", "plugins revoke":
 			r.ID = args[1]
 			if args[0] == "enable" {
+				f.BoolVar(&useDefault, "default", false, "")
 				f.BoolVar(&r.AllowShared, "allow-shared-root", false, "")
 				f.Func("root", "", func(v string) error { r.Paths = append(r.Paths, v); return nil })
 			}
@@ -133,6 +135,12 @@ func Parse(args []string) (r service.Request, err error) {
 			err = core.Invalid
 		}
 	})
+	if useDefault {
+		if len(r.Paths) != 0 {
+			return bad()
+		}
+		r.Op = "enable-default"
+	}
 	if err != nil || r.Op == "trust" && !core.Digest(r.Fingerprint) || r.Op == "recent" && r.Filter.Limit < 1 || r.Op == "enable" && len(r.Paths) == 0 || r.Op == "rescan" && r.ID == "" && (r.Replay || r.Root != "") {
 		return bad()
 	}
