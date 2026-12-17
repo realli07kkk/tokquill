@@ -106,6 +106,22 @@ func Installed(host, id, fp string) (Package, error) {
 	}
 	return p, nil
 }
+
+// Prepared 加载已安装插件的清单与路径，把二进制摘要和签名核验留给 Scan 执行前一次性完成，避免重复启动 codesign。
+func Prepared(host, id, fp string) (Package, error) {
+	if !core.AgentID(id) || !strings.HasPrefix(id, "custom.") || !core.Digest(fp) {
+		return Package{}, core.Untrusted
+	}
+	dir := filepath.Join(host, "plugins", id, fp)
+	if platform.Canonical(dir) != dir {
+		return Package{}, core.Untrusted
+	}
+	m, ok := Metadata(host, id, fp)
+	if !ok || !filepath.IsLocal(m.Entry) {
+		return Package{}, core.Untrusted
+	}
+	return Package{Manifest: m, Fingerprint: fp, path: filepath.Join(dir, m.Entry)}, nil
+}
 func Install(host, dir, fp string) (Package, error) {
 	p, e := Inspect(dir)
 	if e != nil || fp != p.Fingerprint {

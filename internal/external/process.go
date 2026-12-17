@@ -27,7 +27,7 @@ type packet struct {
 
 func (p Package) Scan(ctx context.Context, r core.Root, s agent.Sink) error {
 	check, e := inspect(filepath.Dir(p.path), protocol.DecodeInstalledManifest)
-	if e != nil || check.Fingerprint != p.Fingerprint || check.Signature != p.Signature {
+	if e != nil || check.Fingerprint != p.Fingerprint || (p.Signature != "" && check.Signature != p.Signature) {
 		return core.Untrusted
 	}
 	return p.run(ctx, r, s, 5*time.Second, 30*time.Second)
@@ -124,16 +124,58 @@ func (p Package) run(parent context.Context, r core.Root, s agent.Sink, handshak
 		}
 		return core.Code("RESOURCE_LIMIT")
 	}
+	type writeReq struct {
+		msg map[string]any
+		err chan error
+	}
+	writes := make(chan writeReq)
+	go func() {
+		enc := json.NewEncoder(in)
+		for req := range writes {
+			req.err <- enc.Encode(req.msg)
+		}
+	}()
+	defer close(writes)
+	sendTimer := time.NewTimer(handshake)
+	if !sendTimer.Stop() {
+		<-sendTimer.C
+	}
+	defer sendTimer.Stop()
 	send := func(m map[string]any) error {
 		m["v"] = 1
 		ch := make(chan error, 1)
-		go func() { ch <- json.NewEncoder(in).Encode(m) }()
+		sendTimer.Reset(handshake)
 		select {
 		case <-ctx.Done():
+			if !sendTimer.Stop() {
+				select {
+				case <-sendTimer.C:
+				default:
+				}
+			}
 			return stopped()
-		case <-time.After(handshake):
+		case <-sendTimer.C:
+			return timeout
+		case writes <- writeReq{msg: m, err: ch}:
+		}
+		select {
+		case <-ctx.Done():
+			if !sendTimer.Stop() {
+				select {
+				case <-sendTimer.C:
+				default:
+				}
+			}
+			return stopped()
+		case <-sendTimer.C:
 			return timeout
 		case e := <-ch:
+			if !sendTimer.Stop() {
+				select {
+				case <-sendTimer.C:
+				default:
+				}
+			}
 			if e != nil {
 				return exited
 			}
@@ -144,6 +186,11 @@ func (p Package) run(parent context.Context, r core.Root, s agent.Sink, handshak
 		return e
 	}
 	ready, opened, finished := false, false, false
+	waitTimer := time.NewTimer(handshake)
+	if !waitTimer.Stop() {
+		<-waitTimer.C
+	}
+	defer waitTimer.Stop()
 	for {
 		wait := idle
 		if !ready {
@@ -152,13 +199,20 @@ func (p Package) run(parent context.Context, r core.Root, s agent.Sink, handshak
 		if finished {
 			wait = 2 * time.Second
 		}
+		waitTimer.Reset(wait)
 		var pkt packet
 		select {
 		case <-ctx.Done():
 			return stopped()
-		case <-time.After(wait):
+		case <-waitTimer.C:
 			return timeout
 		case pkt = <-frames:
+			if !waitTimer.Stop() {
+				select {
+				case <-waitTimer.C:
+				default:
+				}
+			}
 		}
 		if finished {
 			if pkt.err != io.EOF {
