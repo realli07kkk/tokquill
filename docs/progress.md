@@ -247,3 +247,14 @@ Token 数量在达到 1 万后以 BigInt 舍入切换万、千万、亿三档显
 - **零重排图表与热力图悬停**：移除 `PulseChart` 与 `StreamChart` 的 SVG `feGaussianBlur` 软件滤镜改用纯矢量光晕，移除 `.req-dot` 的 SVG `r` 属性动画；全部 5 套图表改用事件委托 + `v-memo` + 缓存容器边界与 `svgMeetClientX` 纯算术定位 + `transform` 位移准星与交点，消除悬停期 `getBoundingClientRect()` 强制重排与全图重绘，并懒缓存浮层与四轨读数；`HistoryHeatmap` 改为事件委托 + 步距缓存 + 直接 DOM 高亮，371 格扫过零 Vue 重渲染。
 - **布局隔离与合成层**：拆分 `ModelDistribution.vue` 隔离模型悬停更新边界；进度条占比改用 GPU `transform: scaleX()`；移除全局 `td:not(:has(button))` `:has()` 选择器与明细表格单元格慢过渡；`HistoryTable` 翻页复用已挂载 DOM 与 `ResizeObserver` 并在翻页及窗口拉伸时同步重置横滚阴影；`SelectFilter` 仅在展开时挂载全局监听并改用 `@pointerenter`；为卡片、浮层与分段滑块配置 CSS `contain` 与 `will-change`。
 - **验证与实测**：新增 `QueryCache`、浅比较与 `svgMeetClientX` 单元测试，通过前端类型检查、12 项 Node 测试、生产构建、离线 Chromium 全量桌面合成回归、签名脚本测试与 Go `vet`/`test`/`-race`。合成基准下 10 次热切页主线程总耗时 26.7 ms（平均 2.7 ms/次），脉冲图 60 步连续悬停脚本 2.6 ms、热力图 80 步连续悬停脚本 4.8 ms。未做 Windows 与 Intel Mac 实机运行。
+
+### 2026-12-17 · 项目按会话启动目录显示
+
+在隔离工作区复现 iCode 工具参数中的临时文件被当作项目目录。按[会话元数据](agent-contracts.md#桌面项目路径)限制六个内置来源的取值范围，缓存跟踪同会话 `session.json` 的变化。初版在目录冲突时一律回退到摘要，导致有启动依据的项目也可能丢失路径。未修改采集键、归档、去重或数据库结构。
+
+- [合成回归](../internal/service/projects_test.go)覆盖缺失或迟到的元数据、大会话、同名键冲突、会话 ID 不匹配、轮次换目录、父线程头、无关 URI、活动 WAL 和 Windows 路径。归档与近期合计保持 2 条、16 Token，按项目筛选返回近期 1 条、4 Token。
+- 本机通过 gofmt、Go vet、全量测试和竞态测试、前端类型检查、12 项单测、生产构建、离线 Chromium 合成界面回归与签名参数检查。Windows amd64、arm64 生产交叉编译及 PE 架构核对通过。未读取个人日志，未在 Windows 或 Intel Mac 实机运行。
+
+### 2026-12-17 · 工作区切换后的项目路径
+
+用跨会话合成样本复现启动目录被其他会话保存的目录抵消。修正[目录合并顺序](agent-contracts.md#桌面项目路径)，覆盖关闭缓存、首次加载、缓存命中、直接启动依据、同级冲突及来源删除。经本次授权，只读核对目标项目的来源与目录匹配结果，桌面 `projects` 查询首次加载和缓存命中均返回与稳定会话相符的目录。未将用户路径、指纹或会话内容写入测试和文档。

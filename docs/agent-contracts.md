@@ -26,6 +26,20 @@
 5. 输入合计包含普通输入、缓存读、缓存写。总量只加输入合计和输出，推理不再加一次。缺失保留 null，零有效。分项不齐时仅使用上游明确给出的合计，不能凭猜测填零。时间按 UTC 毫秒分日。
 6. Codex、Claude Code、iCode 按当前字段结构认定可计量记录，不按文件年龄或客户端版本字符串淘汰。旧文件中能匹配的记录仍计入。不兼容记录可计入“跳过”并推进游标，不据此降低当前格式的覆盖。覆盖完整仅说明支持范围内未发现缺口。明确的损坏、缺口、身份冲突及未来不兼容版本仍按下文处理。
 
+## 桌面项目路径
+
+[项目映射](../internal/service/projects.go)从下列会话信息读取目录。只为已有统计键提供显示名称，不改用量归属，也不访问目录本身。JSONL 只在文件开头的有限行数内查找，超出窗口的键可能仅显示摘要。回归见[项目映射测试](../internal/service/projects_test.go)。
+
+| 来源 | 目录依据与边界 |
+| --- | --- |
+| Codex、DeepSeek Harness | Codex 取首个有线程 ID 的会话头，DeepSeek Harness 只取首行会话头。缺少 cwd 时不借用后续轮次或父线程的目录。 |
+| Claude Code | 取首条带 cwd 的用户或助手记录，忽略进度和工具元数据。窗口内同一会话的终态响应即使切换 cwd，仍按启动目录显示。 |
+| iCode | 首个 `session.started` 的显式目录优先。通常[启动事件](https://github.com/openJiuwen-ai/iCode/blob/3a80c76f68774196db16e382382be4445716a30e/src/chrys/service/trajectory/session.py)只有指纹，此时读取同会话 [session.json](https://github.com/openJiuwen-ai/iCode/blob/3a80c76f68774196db16e382382be4445716a30e/src/chrys/service/state/store.py#L1004-L1010) 的 `meta.primary_cwd`，兼容顶层目录字段。该字段是保存时的主目录，工作区发生变更后可能无法还原初值。`workspace_revision` 只提供映射键，工具参数、任意 `path`、其他 JSON 和轮次目录不参与选取。 |
+| ZCode | 优先使用 `session.directory` 等会话目录列，缺失时回退到显式项目工作区列。 |
+| Antigravity | 与采集共用第一条符合长度限制的会话元数据。只接受字段 18 中的目录或嵌套字段 9 → 1 的工作区路径。这两种形状只经合成测试，不递归搜索其他 URI。 |
+
+**跨会话合并。** 单个项目键可能既是会话的启动指纹，也出现在另一会话切换工作区后的轮次中。iCode 优先采用与该键直接对应的启动目录，其次采用读取范围内只有一个指纹的会话主目录。跨指纹继承的目录只在前两者都缺失时补充。缓存保留每个文件的依据，每次查询重新合并。最高优先级仍有多个不同目录时才按冲突处理，不按出现次数或遍历顺序猜测。见 `TestICodeProjectPrefersConsistentSession`。
+
 ## Codex
 
 **写入路径。** [桌面连接](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/app-server/src/request_processors/initialize_processor.rs) 明确识别 Codex Desktop。沿 [MessageProcessor](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/app-server/src/message_processor.rs) → [ThreadStoreBuilder](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/core/src/thread_store_builder.rs) → [本地线程](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/thread-store/src/local/create_thread.rs) → [RolloutRecorder](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/rollout/src/recorder.rs) 检查。只覆盖落到本机授权目录的线程，内存线程、远程线程和未下载的历史不在范围内。无需连接桌面进程。
