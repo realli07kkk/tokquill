@@ -115,3 +115,12 @@ func TestICodePreservesCurrentWarnings(t *testing.T) {
 		})
 	}
 }
+
+func TestICodeSkipsOversizedNonUsageLine(t *testing.T) {
+	f := newFixture(t, "icode")
+	huge := `{"schema_version":1,"event_type":"tool.output","payload":{"blob":"` + strings.Repeat("a", (16<<20)+1024) + `"}}`
+	f.write("s1/trajectory/events.jsonl", []byte(start+huge+"\n"+exchange+"\n"))
+	if c := f.scan(false, nil); c.Inserted != 1 || c.Issue != "" {
+		t.Fatalf("oversized non-usage event blocked scan: %+v", c)
+	}
+}

@@ -12,10 +12,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
-const maxLine = 16 << 20
+const (
+	maxLine       = 16 << 20
+	earlySkipSize = 256 << 10
+)
 
 type Parser interface {
 	Restore([]string, func(int64) ([]byte, error)) error
@@ -62,8 +66,23 @@ func line(ctx context.Context, rd *bufio.Reader, skipLarge func([]byte) bool) ([
 	var b []byte
 	for {
 		part, e := rd.ReadSlice(10)
-		if len(b)+len(part) > maxLine {
-			if skipLarge == nil || !skipLarge(b[:min(len(b), 4096)]) {
+		total := len(b) + len(part)
+		if skipLarge != nil && e == bufio.ErrBufferFull && total >= earlySkipSize {
+			prefix := b
+			if len(prefix) == 0 {
+				prefix = part
+			}
+			if skipLarge(prefix[:min(len(prefix), 4096)]) {
+				n, err := discardLine(ctx, rd, b, part, e)
+				return nil, n, err
+			}
+		}
+		if total > maxLine {
+			prefix := b
+			if len(prefix) == 0 {
+				prefix = part
+			}
+			if skipLarge == nil || !skipLarge(prefix[:min(len(prefix), 4096)]) {
 				return nil, 0, core.Code("RESOURCE_LIMIT")
 			}
 			n, err := discardLine(ctx, rd, b, part, e)
@@ -122,8 +141,26 @@ func clean(b []byte, pos int64) []byte {
 }
 
 // ScanFile 按完整行续读一个明文文件，供混合存储的来源在选定文件后调用。
-func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) error {
+func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) (retErr error) {
 	f, size, src := file.File, file.Size, file.Source
+	cache := statCacheFrom(ctx)
+	stamp := FileStamp{Size: size, ModTimeNs: file.ModTime}
+	if cache != nil && stamp.ModTimeNs > 0 && cache.Match(src, stamp, time.Now()) {
+		if t, ok := s.(Toucher); ok {
+			t.Touch(src)
+		}
+		return nil
+	}
+	defer func() {
+		if cache == nil || stamp.ModTimeNs == 0 {
+			return
+		}
+		if retErr == nil {
+			cache.Record(file.Source, stamp)
+		} else {
+			cache.Delete(file.Source)
+		}
+	}()
 	var cp core.Checkpoint
 	var e error
 	for {

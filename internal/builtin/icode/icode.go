@@ -2,6 +2,7 @@
 package icode
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -15,10 +16,73 @@ import (
 
 func Adapter() ingest.JSONL {
 	return ingest.JSONL{
-		Info:   core.Descriptor{ID: "builtin.icode", Version: "0.1.1", Identity: 1, State: 2, CompatibleState: 1},
-		New:    func() ingest.Parser { return &parser{} },
-		Select: trajectory,
+		Info:      core.Descriptor{ID: "builtin.icode", Version: "0.1.1", Identity: 1, State: 2, CompatibleState: 1},
+		New:       func() ingest.Parser { return &parser{} },
+		Select:    trajectory,
+		SkipLarge: largeMetadata,
 	}
+}
+
+// 仅在顶层确认 schema_version=1 且 event_type 属于无关轨迹事件时流式跳过超长行。
+func largeMetadata(prefix []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))))
+	d.UseNumber()
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	versionOK := false
+	eventType := ""
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return false
+		}
+		val, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch key {
+		case "schema_version":
+			num, ok := val.(json.Number)
+			if !ok || num.String() != "1" {
+				return false
+			}
+			versionOK = true
+		case "event_type":
+			kind, ok := val.(string)
+			if !ok || kind == "" {
+				return false
+			}
+			switch kind {
+			case "session.started", "turn.started", "model.exchange.finished", "trajectory.gap":
+				return false
+			}
+			eventType = kind
+		default:
+			if delim, nested := val.(json.Delim); nested {
+				depth := 1
+				for depth > 0 {
+					t, err := d.Token()
+					if err != nil {
+						return false
+					}
+					if x, ok := t.(json.Delim); ok {
+						switch x {
+						case '{', '[':
+							depth++
+						case '}', ']':
+							depth--
+						}
+					}
+				}
+				_ = delim
+			}
+		}
+		if versionOK && eventType != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func trajectory(root *os.Root, path string, dir bool) (bool, error) {

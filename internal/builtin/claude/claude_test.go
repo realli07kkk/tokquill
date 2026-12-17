@@ -54,3 +54,15 @@ func TestSkipIncompatibleResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestLargeMetadataSkip(t *testing.T) {
+	if !largeMetadata([]byte(`{"uuid":"u1","isSidechain":false,"nested":{"a":[1,2]},"type":"user","message":"` + strings.Repeat("x", 3000))) {
+		t.Fatal("expected large user record to be skipped")
+	}
+	if largeMetadata([]byte(`{"uuid":"u1","type":"assistant","message":"` + strings.Repeat("x", 3000))) {
+		t.Fatal("must not skip assistant record")
+	}
+	if largeMetadata([]byte(`{"uuid":"u1","type":"future_type","message":"` + strings.Repeat("x", 3000))) {
+		t.Fatal("must not skip unknown record type")
+	}
+}

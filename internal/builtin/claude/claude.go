@@ -2,6 +2,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/json"
 	"time"
 
@@ -11,9 +12,64 @@ import (
 
 func Adapter() ingest.JSONL {
 	return ingest.JSONL{
-		Info: core.Descriptor{ID: "builtin.claude-code", Version: "0.1.1", Identity: 1, State: 2, CompatibleState: 1},
-		New:  func() ingest.Parser { return parser{} },
+		Info:      core.Descriptor{ID: "builtin.claude-code", Version: "0.1.1", Identity: 1, State: 2, CompatibleState: 1},
+		New:       func() ingest.Parser { return parser{} },
+		SkipLarge: largeMetadata,
 	}
+}
+
+// 仅在顶层字段中明确识别出非用量类型时才流式丢弃超长行，避免大图或大工具输出触发 RESOURCE_LIMIT 卡死会话。
+func largeMetadata(prefix []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf"))))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return false
+		}
+		val, err := d.Token()
+		if err != nil {
+			return false
+		}
+		if key == "type" {
+			kind, ok := val.(string)
+			if !ok {
+				return false
+			}
+			switch kind {
+			case "user", "summary", "progress", "system", "queue-operation", "file-history-snapshot", "last-prompt", "permission-mode", "custom-title", "agent-name", "agent-color", "pr-link", "attachment", "attribution-snapshot", "mode", "ai-title", "worktree-state", "tag":
+				return true
+			}
+			return false
+		}
+		if delim, nested := val.(json.Delim); nested {
+			if !skipNested(d, delim) {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+func skipNested(d *json.Decoder, open json.Delim) bool {
+	depth := 1
+	for depth > 0 {
+		t, err := d.Token()
+		if err != nil {
+			return false
+		}
+		if delim, ok := t.(json.Delim); ok {
+			switch delim {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+	}
+	return true
 }
 
 type parser struct{}

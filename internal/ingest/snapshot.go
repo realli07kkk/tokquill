@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/core"
@@ -118,14 +119,30 @@ func FileSnapshot(ctx context.Context, file File, sink agent.Sink, read func(Emi
 	if err != nil || info.Size() != file.Size {
 		return core.Code("SOURCE_CHANGED")
 	}
+	cache := statCacheFrom(ctx)
+	stampMeta := FileStamp{Size: info.Size(), ModTimeNs: info.ModTime().UnixNano()}
+	if cache != nil && cache.Match(file.Source, stampMeta, time.Now()) {
+		if t, ok := sink.(Toucher); ok {
+			t.Touch(file.Source)
+		}
+		return nil
+	}
 	stamp, err := fingerprint(file.File, info)
 	if err != nil {
 		return err
 	}
-	return Snapshot(ctx, sink, file.Source, stamp, func() bool {
+	err = Snapshot(ctx, sink, file.Source, stamp, func() bool {
 		st, err := file.Root.Lstat(filepath.FromSlash(file.Path))
 		return err == nil && os.SameFile(st, info) && st.Size() == info.Size() && st.ModTime().Equal(info.ModTime())
 	}, read)
+	if cache != nil {
+		if err == nil {
+			cache.Record(file.Source, stampMeta)
+		} else {
+			cache.Delete(file.Source)
+		}
+	}
+	return err
 }
 
 func fingerprint(f *os.File, info os.FileInfo) (string, error) {

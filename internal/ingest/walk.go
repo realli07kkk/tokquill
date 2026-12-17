@@ -16,10 +16,11 @@ type Selector func(root *os.Root, path string, dir bool) (bool, error)
 // File 仅在回调期间有效。Path 只供本地筛选，游标仅使用 Source 的摘要。
 type File struct {
 	*os.File
-	Root   *os.Root
-	Path   string
-	Size   int64
-	Source core.Source
+	Root    *os.Root
+	Path    string
+	Size    int64
+	ModTime int64
+	Source  core.Source
 }
 
 // Walk 只读打开授权目录下的普通文件，跳过链接及同一文件的其他硬链接。
@@ -86,7 +87,7 @@ func Walk(ctx context.Context, r core.Root, selectFile Selector, visit func(File
 			return nil
 		}
 		seen[identity] = true
-		e = visit(File{File: f, Root: root, Path: path, Size: info.Size(),
+		e = visit(File{File: f, Root: root, Path: path, Size: info.Size(), ModTime: info.ModTime().UnixNano(),
 			Source: core.Source{Key: core.Key(path), Generation: identity, Role: "usage"}})
 		switch e {
 		case core.Code("BAD_FORMAT"), core.Code("UNSUPPORTED_SOURCE"), core.Code("RESOURCE_LIMIT"), core.Denied, core.Code("AMBIGUOUS_ID"), core.Code("SOURCE_CHANGED"):

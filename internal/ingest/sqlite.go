@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/core"
@@ -86,32 +87,67 @@ func SQLite(ctx context.Context, file File, sink agent.Sink, query func(context.
 	if !stable() {
 		return core.Code("SOURCE_CHANGED")
 	}
+	walPart, hasWAL := files["source-wal"]
+	cache := statCacheFrom(ctx)
+	stampMeta := FileStamp{Size: info.Size(), ModTimeNs: info.ModTime().UnixNano(), HasWAL: hasWAL}
+	if hasWAL {
+		stampMeta.WALSize = walPart.info.Size()
+		stampMeta.WALModTimeNs = walPart.info.ModTime().UnixNano()
+	}
+	if cache != nil && cache.Match(file.Source, stampMeta, time.Now()) {
+		if t, ok := sink.(Toucher); ok {
+			t.Touch(file.Source)
+		}
+		return nil
+	}
 	stamp, err := fingerprint(file.File, info)
 	if err != nil {
 		return err
 	}
-	_, hasWAL := files["source-wal"]
 	if hasWAL {
-		part := files["source-wal"]
-		w, err := fingerprint(part.f, part.info)
+		w, err := fingerprint(walPart.f, walPart.info)
 		if err != nil {
 			return err
 		}
 		stamp = core.Key(stamp, w)
 	}
-	return Snapshot(ctx, sink, file.Source, stamp, stable, func(emit Emit) error {
-		return openVirtualSQLite(ctx, files, hasWAL, func(ctx context.Context, db *sql.DB) error {
-			return query(ctx, db, emit)
-		})
+	// 在 Snapshot 前缀不匹配重试时复用已打开的私有 VFS 与 WAL 索引，避免重复重建。
+	var openedVFS io.Closer
+	var openedDB *sql.DB
+	defer func() {
+		if openedDB != nil {
+			openedDB.Close()
+		}
+		if openedVFS != nil {
+			openedVFS.Close()
+		}
+	}()
+	err = Snapshot(ctx, sink, file.Source, stamp, stable, func(emit Emit) error {
+		if openedDB == nil {
+			v, db, err := dialVirtualSQLite(files, hasWAL)
+			if err != nil {
+				return err
+			}
+			openedVFS = v
+			openedDB = db
+		}
+		return query(ctx, openedDB, emit)
 	})
+	if cache != nil {
+		if err == nil {
+			cache.Record(file.Source, stampMeta)
+		} else {
+			cache.Delete(file.Source)
+		}
+	}
+	return err
 }
 
-func openVirtualSQLite(ctx context.Context, files virtualDB, hasWAL bool, query func(context.Context, *sql.DB) error) error {
+func dialVirtualSQLite(files virtualDB, hasWAL bool) (io.Closer, *sql.DB, error) {
 	vname, v, err := vfs.New(files)
 	if err != nil {
-		return core.Internal
+		return nil, nil, core.Internal
 	}
-	defer v.Close()
 	// EXCLUSIVE 只作用于本次私有 VFS，让 SQLite 在内存重建 WAL 索引。
 	// 无 WAL 时用 immutable，避免引擎尝试为已关闭的 WAL 模式库新建日志。
 	mode := "immutable=1"
@@ -120,10 +156,20 @@ func openVirtualSQLite(ctx context.Context, files virtualDB, hasWAL bool, query 
 	}
 	db, err := sql.Open("sqlite", "file:source?vfs="+vname+"&mode=ro&"+mode+"&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=temp_store(MEMORY)")
 	if err != nil {
-		return core.Denied
+		v.Close()
+		return nil, nil, core.Denied
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
+	return v, db, nil
+}
+
+func openVirtualSQLite(ctx context.Context, files virtualDB, hasWAL bool, query func(context.Context, *sql.DB) error) error {
+	v, db, err := dialVirtualSQLite(files, hasWAL)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	defer db.Close()
 	return query(ctx, db)
 }
 
