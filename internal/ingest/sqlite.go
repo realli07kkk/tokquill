@@ -100,23 +100,63 @@ func SQLite(ctx context.Context, file File, sink agent.Sink, query func(context.
 		stamp = core.Key(stamp, w)
 	}
 	return Snapshot(ctx, sink, file.Source, stamp, stable, func(emit Emit) error {
-		vname, v, err := vfs.New(files)
-		if err != nil {
-			return core.Internal
+		return openVirtualSQLite(ctx, files, hasWAL, func(ctx context.Context, db *sql.DB) error {
+			return query(ctx, db, emit)
+		})
+	})
+}
+
+func openVirtualSQLite(ctx context.Context, files virtualDB, hasWAL bool, query func(context.Context, *sql.DB) error) error {
+	vname, v, err := vfs.New(files)
+	if err != nil {
+		return core.Internal
+	}
+	defer v.Close()
+	// EXCLUSIVE 只作用于本次私有 VFS，让 SQLite 在内存重建 WAL 索引。
+	// 无 WAL 时用 immutable，避免引擎尝试为已关闭的 WAL 模式库新建日志。
+	mode := "immutable=1"
+	if hasWAL {
+		mode = "_pragma=locking_mode(EXCLUSIVE)"
+	}
+	db, err := sql.Open("sqlite", "file:source?vfs="+vname+"&mode=ro&"+mode+"&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=temp_store(MEMORY)")
+	if err != nil {
+		return core.Denied
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	return query(ctx, db)
+}
+
+// ReadSQLite 以同一只读私有 VFS 打开来源数据库，供桌面本地项目目录映射使用，不写来源目录或工作区。
+func ReadSQLite(ctx context.Context, file File, query func(context.Context, *sql.DB) error) error {
+	name := filepath.FromSlash(file.Path)
+	info, err := file.Stat()
+	if err != nil || info.Size() < 100 {
+		return core.Code("BAD_FORMAT")
+	}
+	files := virtualDB{"source": {file.File, info}}
+	wal, err := file.Root.Lstat(name + "-wal")
+	if err == nil {
+		if platform.IsLink(wal) || !wal.Mode().IsRegular() {
+			return core.Denied
 		}
-		defer v.Close()
-		// EXCLUSIVE 只作用于本次私有 VFS，让 SQLite 在内存重建 WAL 索引。
-		// 无 WAL 时用 immutable，避免引擎尝试为已关闭的 WAL 模式库新建日志。
-		mode := "immutable=1"
-		if hasWAL {
-			mode = "_pragma=locking_mode(EXCLUSIVE)"
-		}
-		db, err := sql.Open("sqlite", "file:source?vfs="+vname+"&mode=ro&"+mode+"&_pragma=query_only(1)&_pragma=trusted_schema(0)&_pragma=temp_store(MEMORY)")
+		f, err := file.Root.Open(name + "-wal")
 		if err != nil {
 			return core.Denied
 		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-		return query(ctx, db, emit)
-	})
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil || !os.SameFile(wal, st) {
+			return core.Denied
+		}
+		files["source-wal"] = section{f, st}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return core.Denied
+	}
+	j, err := file.Root.Lstat(name + "-journal")
+	if !errors.Is(err, os.ErrNotExist) && (err != nil || !j.Mode().IsRegular() || platform.IsLink(j) || j.Size() != 0) {
+		return core.Code("SOURCE_CHANGED")
+	}
+	_, hasWAL := files["source-wal"]
+	return openVirtualSQLite(ctx, files, hasWAL, query)
 }

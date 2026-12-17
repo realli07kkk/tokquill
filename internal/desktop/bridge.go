@@ -101,7 +101,7 @@ func (b *Bridge) enqueue(req service.Request) (*task, error) {
 	switch req.Op {
 	case "rescan":
 		queue = b.write
-	case "overview", "recent", "status", "agents", "settings":
+	case "overview", "recent", "status", "agents", "settings", "projects":
 		raw, _ := json.Marshal(req)
 		key = string(raw)
 		if t := b.pending[key]; t != nil {

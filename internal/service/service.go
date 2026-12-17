@@ -180,6 +180,10 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		return nil, s.Config.Register(r.ID, "")
 	case "settings":
 		return s.settings()
+	case "projects":
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return s.projects(ctx)
 	case "enable", "enable-default", "disable":
 		if r.ID == "" || r.Op == "enable" && len(r.Paths) == 0 || r.Op == "enable-default" && len(r.Paths) != 0 {
 			return nil, core.Invalid
