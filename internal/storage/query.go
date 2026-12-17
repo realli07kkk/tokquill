@@ -85,7 +85,7 @@ func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 	if e != nil {
 		return out, e
 	}
-	key, ok := map[string]string{"": "''", "day": "date(day*86400,'unixepoch')", "agent": "agent_id", "project": "coalesce(project_key,'')", "model": "coalesce(model,'')"}[f.Group]
+	key, ok := map[string]string{"": "''", "day": "date(day*86400,'unixepoch')", "hour": "''", "agent": "agent_id", "project": "coalesce(project_key,'')", "model": "coalesce(model,'')"}[f.Group]
 	if !ok {
 		return out, core.Invalid
 	}
@@ -108,14 +108,18 @@ func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 	detailKey := key
 	var detailArgs []any
 	var detailWhere string
-	if f.TZOffset == 0 {
+	if f.TZOffset == 0 && f.Group != "hour" {
 		detailWhere = histWhere
 		detailArgs = histArgs
 	} else {
-		// 存储保持 UTC；近期明细有精确毫秒，按请求时区偏移对齐本地日界，已归档日桶继续按日汇总合并。
+		// 存储保持 UTC；近期明细有精确毫秒，按请求时区偏移对齐本地日界/小时界，已归档日桶继续按日汇总合并（按小时分组时归档行记为空键）。
 		offsetMs := int64(f.TZOffset) * 60_000
-		if f.Group == "day" {
+		switch f.Group {
+		case "day":
 			detailKey = "date((CASE WHEN at_ms+?>=0 THEN (at_ms+?)/86400000 ELSE (at_ms+?-86399999)/86400000 END)*86400,'unixepoch')"
+			detailArgs = append(detailArgs, offsetMs, offsetMs, offsetMs)
+		case "hour":
+			detailKey = "strftime('%Y-%m-%d %H',(CASE WHEN at_ms+?>=0 THEN (at_ms+?)/3600000 ELSE (at_ms+?-3599999)/3600000 END)*3600,'unixepoch')"
 			detailArgs = append(detailArgs, offsetMs, offsetMs, offsetMs)
 		}
 		detailWhere = " WHERE at_ms>=? AND at_ms<?" + clause + " GROUP BY 1 "
