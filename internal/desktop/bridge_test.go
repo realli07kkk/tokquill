@@ -30,4 +30,50 @@ func TestQueue(t *testing.T) {
 	if !strings.Contains(encode("1", "status", cli.Wrap(int64(9223372036854775807), nil)), `"data":"9223372036854775807"`) {
 		t.Fatal("precision")
 	}
+	// 验证字符串内数字不被改写，负数、布尔、空值与嵌套数组均保持有效 JSON 且精确字符串化数字。
+	encoded := encode("2", "recent", cli.Wrap(map[string]any{
+		"label": "v1.2-345 \"quoted: 99\"",
+		"neg":   int64(-42),
+		"ok":    true,
+		"empty": nil,
+		"arr":   []any{int64(0), int64(9007199254740993)},
+	}, nil))
+	if !strings.Contains(encoded, `"label":"v1.2-345 \"quoted: 99\""`) ||
+		!strings.Contains(encoded, `"neg":"-42"`) ||
+		!strings.Contains(encoded, `"ok":true`) ||
+		!strings.Contains(encoded, `"empty":null`) ||
+		!strings.Contains(encoded, `"arr":["0","9007199254740993"]`) {
+		t.Fatalf("unexpected encoded payload: %s", encoded)
+	}
+}
+
+func TestProjectsQueueIsolatedFromReads(t *testing.T) {
+	b := Bridge{
+		ctx:     t.Context(),
+		pending: map[string]*task{},
+		read:    make(chan *task, 1),
+		projs:   make(chan *task, 1),
+	}
+	if _, err := b.enqueue(service.Request{Op: "projects"}); err != nil {
+		t.Fatal(err)
+	}
+	// projects 队列已满不应阻塞主读队列
+	if _, err := b.enqueue(service.Request{Op: "overview"}); err != nil {
+		t.Fatalf("projects blocked read queue: %v", err)
+	}
+}
+
+func TestWorkerPanicIsolation(t *testing.T) {
+	// s 为 nil 时调用 Do 会触发空指针 panic，worker 必须捕获并返回 INTERNAL 而非关闭整个 Bridge。
+	b, stop := New(nil, nil)
+	defer stop()
+	first := b.Request(context.Background(), "1", service.Request{Op: "status"})
+	if !strings.Contains(first, "INTERNAL") {
+		t.Fatalf("expected INTERNAL on panic, got %s", first)
+	}
+	// Bridge 仍保持存活，progress/cancel 等可继续响应。
+	second := b.Request(context.Background(), "2", service.Request{Op: "progress"})
+	if !strings.Contains(second, `"ok":true`) {
+		t.Fatalf("bridge died after worker panic: %s", second)
+	}
 }

@@ -13,37 +13,75 @@ import (
 )
 
 type task struct {
-	req  service.Request
-	done chan struct{}
-	out  cli.Envelope
+	req     service.Request
+	key     string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	waiters int
+	done    chan struct{}
+	out     cli.Envelope
 }
 type Bridge struct {
-	s           *service.Service
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
-	mu          sync.Mutex
-	pending     map[string]*task
-	read, write chan *task
-	pick        func() string
-	stopScan    context.CancelFunc
-	inserted    atomic.Int64
+	s                  *service.Service
+	ctx                context.Context
+	cancel             context.CancelFunc
+	wg                 sync.WaitGroup
+	mu                 sync.Mutex
+	pending            map[string]*task
+	read, write, projs chan *task
+	pick               func() string
+	stopScan           context.CancelFunc
+	inserted           atomic.Int64
 }
 
 func New(s *service.Service, pick func() string) (*Bridge, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	b := &Bridge{s: s, ctx: ctx, cancel: cancel, pending: map[string]*task{}, read: make(chan *task, 32), write: make(chan *task, 32), pick: pick}
-	for _, queue := range []chan *task{b.read, b.write} {
-		b.wg.Go(func() { b.worker(queue) })
+	if s != nil {
+		s.EnableCache()
 	}
-	return b, func() { cancel(); b.wg.Wait() }
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &Bridge{
+		s:       s,
+		ctx:     ctx,
+		cancel:  cancel,
+		pending: map[string]*task{},
+		read:    make(chan *task, 32),
+		write:   make(chan *task, 32),
+		projs:   make(chan *task, 8),
+		pick:    pick,
+	}
+	// 读队列并发执行，匹配只读连接池；项目路径映射与扫描各自独立隔离，避免队头阻塞。
+	for range 4 {
+		b.wg.Go(func() { b.worker(b.read) })
+	}
+	b.wg.Go(func() { b.worker(b.write) })
+	b.wg.Go(func() { b.worker(b.projs) })
+	return b, func() {
+		cancel()
+		b.wg.Wait()
+		if s != nil {
+			s.Close()
+		}
+	}
 }
-func (b *Bridge) worker(q chan *task) {
+func (b *Bridge) runTask(t *task) (out cli.Envelope) {
 	defer func() {
 		if recover() != nil {
-			b.cancel()
+			out = cli.Wrap(nil, core.Internal)
 		}
 	}()
+	if t.ctx.Err() != nil {
+		return cli.Wrap(nil, core.Code("CANCELLED"))
+	}
+	if t.req.Op == "rescan" {
+		return b.scan(t.req)
+	}
+	out = cli.Wrap(b.s.Do(t.ctx, t.req))
+	if out.OK && (t.req.Op == "disable" || t.req.Op == "revoke") {
+		b.stopCurrent()
+	}
+	return out
+}
+func (b *Bridge) worker(q chan *task) {
 	for {
 		select {
 		case <-b.ctx.Done():
@@ -52,20 +90,13 @@ func (b *Bridge) worker(q chan *task) {
 			if b.ctx.Err() != nil {
 				return
 			}
-			if t.req.Op == "rescan" {
-				t.out = b.scan(t.req)
-			} else {
-				t.out = cli.Wrap(b.s.Do(b.ctx, t.req))
-				if t.out.OK && (t.req.Op == "disable" || t.req.Op == "revoke") {
-					b.stopCurrent()
-				}
-			}
+			t.out = b.runTask(t)
 			b.mu.Lock()
-			for key, p := range b.pending {
-				if p == t {
-					delete(b.pending, key)
-					break
-				}
+			if t.key != "" && b.pending[t.key] == t {
+				delete(b.pending, t.key)
+			}
+			if t.cancel != nil {
+				t.cancel()
 			}
 			close(t.done)
 			b.mu.Unlock()
@@ -79,9 +110,8 @@ func (b *Bridge) scan(req service.Request) cli.Envelope {
 	b.inserted.Store(0)
 	b.mu.Unlock()
 	defer func() { stop(); b.mu.Lock(); b.stopScan = nil; b.mu.Unlock() }()
-	s := *b.s
-	s.OnInsert = func(n int64) { b.inserted.Add(n) }
-	return cli.Wrap(s.Do(ctx, req))
+	ctx = service.WithOnInsert(ctx, func(n int64) { b.inserted.Add(n) })
+	return cli.Wrap(b.s.Do(ctx, req))
 }
 func (b *Bridge) stopCurrent() {
 	b.mu.Lock()
@@ -101,14 +131,26 @@ func (b *Bridge) enqueue(req service.Request) (*task, error) {
 	switch req.Op {
 	case "rescan":
 		queue = b.write
-	case "overview", "recent", "status", "agents", "settings", "projects":
+	case "projects":
+		if b.projs != nil {
+			queue = b.projs
+		}
 		raw, _ := json.Marshal(req)
 		key = string(raw)
 		if t := b.pending[key]; t != nil {
+			t.waiters++
+			return t, nil
+		}
+	case "overview", "recent", "status", "agents", "settings":
+		raw, _ := json.Marshal(req)
+		key = string(raw)
+		if t := b.pending[key]; t != nil {
+			t.waiters++
 			return t, nil
 		}
 	}
-	t := &task{req: req, done: make(chan struct{})}
+	tctx, tcancel := context.WithCancel(b.ctx)
+	t := &task{req: req, key: key, ctx: tctx, cancel: tcancel, waiters: 1, done: make(chan struct{})}
 	select {
 	case queue <- t:
 		if key != "" {
@@ -116,7 +158,21 @@ func (b *Bridge) enqueue(req service.Request) (*task, error) {
 		}
 		return t, nil
 	default:
+		tcancel()
 		return nil, core.Busy
+	}
+}
+func (b *Bridge) release(t *task) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t.waiters--
+	if t.waiters <= 0 && t.key != "" {
+		if b.pending[t.key] == t {
+			delete(b.pending, t.key)
+		}
+		if t.cancel != nil {
+			t.cancel()
+		}
 	}
 }
 func (b *Bridge) PickDirectory() string { return b.pick() }
@@ -136,6 +192,7 @@ func (b *Bridge) Request(ctx context.Context, id string, req service.Request) st
 		case <-t.done:
 			out = t.out
 		case <-ctx.Done():
+			b.release(t)
 			out = cli.Wrap(nil, core.Code("CANCELLED"))
 		case <-b.ctx.Done():
 			out = cli.Wrap(nil, core.Code("WORKER_STOPPED"))
@@ -143,32 +200,70 @@ func (b *Bridge) Request(ctx context.Context, id string, req service.Request) st
 	}
 	return encode(id, req.Op, out)
 }
+
+// JS Number 不能无损表示 int64，单遍扫描 JSON 将所有数字字面量转为字符串并注入顶层字段，避免 map 反射和二次编码。
 func encode(id, op string, e cli.Envelope) string {
 	raw, _ := json.Marshal(e)
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var obj map[string]any
-	dec.Decode(&obj)
-	obj["request_id"] = id
-	obj["operation"] = op
-	obj["workspace_generation"] = "1"
-	b, _ := json.Marshal(stringsOnly(obj))
-	return string(b)
-}
-
-// JS Number 不能无损表示 int64，直到前端使用 BigInt 前保持十进制。
-func stringsOnly(v any) any {
-	switch x := v.(type) {
-	case json.Number:
-		return x.String()
-	case []any:
-		for i, y := range x {
-			x[i] = stringsOnly(y)
-		}
-	case map[string]any:
-		for k, y := range x {
-			x[k] = stringsOnly(y)
+	var buf bytes.Buffer
+	buf.Grow(len(raw) + len(id) + len(op) + 80)
+	// 顶层必为 JSON 对象 {...}，先写入新增元字段再紧跟其余内容。
+	buf.WriteString(`{"operation":`)
+	opJSON, _ := json.Marshal(op)
+	buf.Write(opJSON)
+	buf.WriteString(`,"request_id":`)
+	idJSON, _ := json.Marshal(id)
+	buf.Write(idJSON)
+	buf.WriteString(`,"workspace_generation":"1"`)
+	if len(raw) >= 2 && raw[0] == '{' {
+		inner := raw[1 : len(raw)-1]
+		if len(inner) > 0 {
+			buf.WriteByte(',')
+			quoteNumbers(&buf, inner)
 		}
 	}
-	return v
+	buf.WriteByte('}')
+	return buf.String()
+}
+
+func quoteNumbers(dst *bytes.Buffer, src []byte) {
+	i := 0
+	n := len(src)
+	for i < n {
+		c := src[i]
+		if c == '"' {
+			start := i
+			i++
+			for i < n {
+				if src[i] == '\\' {
+					i += 2
+					continue
+				}
+				if src[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			dst.Write(src[start:i])
+			continue
+		}
+		if c == '-' || (c >= '0' && c <= '9') {
+			start := i
+			i++
+			for i < n {
+				ch := src[i]
+				if (ch >= '0' && ch <= '9') || ch == '.' || ch == 'e' || ch == 'E' || ch == '+' || ch == '-' {
+					i++
+					continue
+				}
+				break
+			}
+			dst.WriteByte('"')
+			dst.Write(src[start:i])
+			dst.WriteByte('"')
+			continue
+		}
+		dst.WriteByte(c)
+		i++
+	}
 }
