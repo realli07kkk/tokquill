@@ -34,6 +34,7 @@ import {
   type Page,
   type Bucket,
 } from './data'
+import { normalizeChartStyle, type ChartStyle } from './chart'
 import Overview from './Overview.vue'
 import HistoryStats from './HistoryStats.vue'
 import Segments from './Segments.vue'
@@ -63,6 +64,7 @@ const mod = mac ? '⌘' : 'Ctrl+'
 const content = ref<HTMLElement>()
 const page = ref(0),
   mode = ref(localStorage.getItem('theme') ?? 'auto'),
+  chartStyle = ref<ChartStyle>(normalizeChartStyle(localStorage.getItem('chartStyle'))),
   collapsed = ref(localStorage.getItem('sidebar') === 'collapsed')
 const system = matchMedia('(prefers-color-scheme: dark)')
 const prefersDark = ref(system.matches)
@@ -71,6 +73,7 @@ function themeChanged() {
 }
 const dark = computed(() => mode.value === 'dark' || (mode.value === 'auto' && prefersDark.value))
 watch(mode, (x) => localStorage.setItem('theme', x))
+watch(chartStyle, (x) => localStorage.setItem('chartStyle', x))
 watch(collapsed, (x) => localStorage.setItem('sidebar', x ? 'collapsed' : 'expanded'))
 const status = ref<Status>(),
   summary = ref<Summary>(),
@@ -145,7 +148,13 @@ const label = (k: string | null, by: string) =>
       ? project(k, projectPaths.value)
       : k || '未知模型'
 const loadedGroup = ref(group.value)
-const trendStart = computed(() => (span.value === 1 ? day(-6, end.value) : start.value))
+const chartGranularity = computed<'hour' | 'day'>(() => (start.value === end.value ? 'hour' : 'day'))
+const chartMeta = ref<{ start: string; end: string; granularity: 'hour' | 'day'; today: boolean }>({
+  start: start.value,
+  end: end.value,
+  granularity: start.value === end.value ? 'hour' : 'day',
+  today: span.value === 1,
+})
 const enabled = computed(() => active.value.some((a) => a.authorized))
 const scanStatus = computed(() => {
   if (!status.value) return ''
@@ -300,11 +309,15 @@ async function refresh() {
   try {
     if (page.value === 0) {
       const reuseModel = f.group_by === 'model' && !f.model
+      const granularity = chartGranularity.value
+      const snapStart = start.value
+      const snapEnd = end.value
+      const snapToday = span.value === 1
       const [st, a, b, m] = await Promise.all([
         props.api.call<Status>('status'),
         props.api.call<Summary>('overview', { filter: f }),
         props.api.call<Summary>('overview', {
-          filter: { ...f, from: trendStart.value, group_by: 'day' },
+          filter: { ...f, group_by: granularity },
         }),
         reuseModel
           ? Promise.resolve(undefined)
@@ -315,6 +328,7 @@ async function refresh() {
       loadedGroup.value = f.group_by
       summary.value = a
       daily.value = b
+      chartMeta.value = { start: snapStart, end: snapEnd, granularity, today: snapToday }
       modelCatalog.value = (reuseModel ? a : m!).groups
     } else if (page.value === 2) {
       const hf = {
@@ -683,9 +697,11 @@ onUnmounted(() => {
             :summary="summary"
             :daily="daily.groups"
             :models="overviewModels"
-            :start="trendStart"
-            :end="end"
-            :today="span === 1"
+            :start="chartMeta.start"
+            :end="chartMeta.end"
+            :granularity="chartMeta.granularity"
+            :today="chartMeta.today"
+            :chart-style="chartStyle"
             :names="names"
             :label="label"
             :pending="loadedGroup !== group"
@@ -743,8 +759,10 @@ onUnmounted(() => {
           :status="status"
           :settings="page === 4"
           :mode="mode"
+          :chart-style="chartStyle"
           :busy="scanning"
           @theme="mode = $event"
+          @chart-style="chartStyle = $event"
           @changed="changed"
           @scan="scan"
           @error="warning = errorText($event)"

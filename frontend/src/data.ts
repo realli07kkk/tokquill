@@ -144,24 +144,31 @@ export function flexWeight(v: string | null | undefined, total: string | null | 
 export function value(b?: Bucket, key = 'total') {
   return b?.metrics[key]?.sum ?? null
 }
-// 输入合计可由来源单独报告。只有六项覆盖同一批事件且精确相符时才绘制构成。
+// 当总量、输入合计与输出均完整且精确相符时绘制构成；输入分项不全时将差额单独标为未拆分输入，不倒推分项。
 export function composition(b: Bucket) {
   const complete = (key: string) => {
     const m = b.metrics[key]
     return m?.quality === 'Complete' && m.known === b.event_count ? m.sum : null
   }
-  const input = complete('input')
-  const cache_read = complete('cache_read')
-  const cache_write = complete('cache_write')
-  const output = complete('output')
   const incoming = complete('input_total')
+  const output = complete('output')
   const total = complete('total')
   if (total == null || total === '0' || b.event_count === '0') return null
-  if (input == null || cache_read == null || cache_write == null || output == null || incoming == null)
-    return null
-  if (BigInt(input) + BigInt(cache_read) + BigInt(cache_write) !== BigInt(incoming)) return null
+  if (incoming == null || output == null) return null
   if (BigInt(incoming) + BigInt(output) !== BigInt(total)) return null
-  return { input, cache_read, cache_write, output }
+
+  const part = (key: string) => {
+    const m = b.metrics[key]
+    return m && m.quality !== 'Unknown' && m.sum != null ? m.sum : '0'
+  }
+  const input = part('input')
+  const cache_read = part('cache_read')
+  const cache_write = part('cache_write')
+  const knownParts = BigInt(input) + BigInt(cache_read) + BigInt(cache_write)
+  const inSum = BigInt(incoming)
+  if (knownParts > inSum) return null
+  const unsplit_input = String(inSum - knownParts)
+  return { input, cache_read, cache_write, unsplit_input, output }
 }
 export function note(b?: Bucket, key = 'total') {
   const m = b?.metrics[key]
@@ -188,6 +195,20 @@ export function series(rows: Bucket[], start: string, end: string) {
   return Array.from({ length: days }, (_, i) => {
     const date = day(i, start)
     return { date, bucket: index.get(date) }
+  })
+}
+
+export function hourlySeries(rows: Bucket[], date: string) {
+  const index = new Map(rows.filter((r) => r.key != null).map((r) => [r.key!, r]))
+  return Array.from({ length: 24 }, (_, hour) => {
+    const hh = pad2(hour)
+    const key = `${date} ${hh}`
+    return {
+      key,
+      label: `${hh}:00`,
+      title: `${date} ${hh}:00–${hh}:59`,
+      bucket: index.get(key),
+    }
   })
 }
 

@@ -1,0 +1,556 @@
+<script setup lang="ts">
+import { computed, ref, useId } from 'vue'
+import {
+  bigEvents,
+  bigVal,
+  niceCeilingBig,
+  normBig,
+  scaleMetric,
+  shouldShowTick,
+  smoothPath,
+  type ChartSlot,
+} from '../chart'
+import { number, tokensCompact, type Bucket } from '../data'
+
+const props = defineProps<{
+  slots: ChartSlot[]
+  rows: Bucket[]
+  hourly: boolean
+  activeIndex?: number
+  tabStop: number
+}>()
+
+const emit = defineEmits<{
+  inspect: [payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }]
+  leave: []
+  blur: []
+  move: [payload: { event: KeyboardEvent; index: number }]
+}>()
+
+type MetricKey = 'total' | 'input' | 'cache_read' | 'output'
+const metricTabs: { key: MetricKey; label: string }[] = [
+  { key: 'total', label: '总 Token' },
+  { key: 'input', label: '普通输入' },
+  { key: 'cache_read', label: '缓存读取' },
+  { key: 'output', label: '输出' },
+]
+const metric = ref<MetricKey>('total')
+const uid = useId()
+
+const palette = computed(() => {
+  switch (metric.value) {
+    case 'input':
+      return { top: 'var(--input-light)', bottom: 'var(--input-bar)', accent: 'var(--focus)' }
+    case 'cache_read':
+      return { top: '#5ad4c8', bottom: 'var(--read-bar)', accent: 'var(--read-bar)' }
+    case 'output':
+      return { top: '#a799f2', bottom: 'var(--write-bar)', accent: 'var(--write-bar)' }
+    default:
+      return { top: 'var(--input-light)', bottom: 'var(--focus)', accent: 'var(--focus)' }
+  }
+})
+
+const axis = computed(() => scaleMetric(props.rows, metric.value))
+const ceiling = computed(() => BigInt(axis.value.ceiling))
+const yTicks = computed(() => axis.value.ticks.filter((_, i) => i % 2 === 0))
+
+const stats = computed(() => {
+  let maxVal = -1n
+  let peakIndex = -1
+  let sumKnown = 0n
+  let activeKnown = 0n
+  let sumEvents = 0n
+  let maxEvents = 0n
+  let sumRead = 0n
+  let sumInTotal = 0n
+  let readComplete = true
+
+  props.slots.forEach((slot, i) => {
+    const v = bigVal(slot.bucket, metric.value)
+    if (v != null) {
+      if (v > maxVal) {
+        maxVal = v
+        peakIndex = i
+      }
+      if (v > 0n) {
+        sumKnown += v
+        activeKnown += 1n
+      }
+    }
+    const ev = bigEvents(slot.bucket)
+    sumEvents += ev
+    if (ev > maxEvents) maxEvents = ev
+    if (slot.bucket && ev > 0n) {
+      const r = bigVal(slot.bucket, 'cache_read')
+      const it = bigVal(slot.bucket, 'input_total')
+      if (r != null && it != null) {
+        sumRead += r
+        sumInTotal += it
+      } else {
+        readComplete = false
+      }
+    }
+  })
+
+  const avg = activeKnown > 0n ? sumKnown / activeKnown : null
+  const hitRate =
+    readComplete && sumInTotal > 0n
+      ? (Number((sumRead * 1000n) / sumInTotal) / 10).toFixed(1) + '%'
+      : sumInTotal > 0n
+        ? (Number((sumRead * 1000n) / sumInTotal) / 10).toFixed(1) + '%'
+        : '—'
+  const eventCeil = niceCeilingBig(maxEvents > 0n ? maxEvents : 4n)
+  return {
+    peakIndex: maxVal > 0n ? peakIndex : -1,
+    peakText: maxVal >= 0n ? tokensCompact(String(maxVal)) : '—',
+    peakLabel: peakIndex >= 0 ? props.slots[peakIndex].label : '—',
+    avg,
+    avgText: avg != null ? tokensCompact(String(avg)) : '—',
+    hitRate,
+    sumEvents: number(String(sumEvents)),
+    maxEvents,
+    eventCeil,
+  }
+})
+
+// SVG 坐标系
+const W = 680
+const H = 204
+const padL = 48
+const padR = 40
+const padT = 22
+const padB = 26
+const plotW = W - padL - padR
+const plotH = H - padT - padB
+
+const layout = computed(() => {
+  const count = Math.max(1, props.slots.length)
+  const stepX = plotW / count
+  const barW = Math.min(34, Math.max(5, stepX * 0.56))
+  const items = props.slots.map((slot, i) => {
+    const cx = padL + stepX * (i + 0.5)
+    const v = bigVal(slot.bucket, metric.value)
+    const isUnknown = Boolean(slot.bucket && v == null)
+    const isZero = v === 0n
+    const isPartial = slot.bucket?.metrics[metric.value]?.quality === 'Partial'
+    const h = v != null && v > 0n ? Math.max(3, normBig(v, ceiling.value) * plotH) : isZero ? 2.5 : 0
+    const y = padT + plotH - h
+    const ev = bigEvents(slot.bucket)
+    const evY = padT + plotH - normBig(ev, stats.value.eventCeil) * plotH
+    return {
+      slot,
+      i,
+      cx,
+      x: cx - barW / 2,
+      barW,
+      h,
+      y,
+      evY,
+      hasValue: v != null,
+      isUnknown,
+      isZero,
+      isPartial,
+      isPeak: i === stats.value.peakIndex,
+      showTick: shouldShowTick(i, count, props.hourly),
+    }
+  })
+  const linePts = items.map((it): [number, number] => [it.cx, it.evY])
+  const reqPath = stats.value.maxEvents > 0n ? smoothPath(linePts, padT + plotH, padT) : ''
+  const avgY = stats.value.avg != null ? padT + plotH - normBig(stats.value.avg, ceiling.value) * plotH : null
+  return { stepX, items, reqPath, avgY }
+})
+
+function onInteract(event: Event, index: number, type: 'hover' | 'focus') {
+  const target = event.currentTarget as Element
+  emit('inspect', { index, rect: target.getBoundingClientRect(), type })
+}
+
+function onKey(event: KeyboardEvent, index: number) {
+  emit('move', { event, index })
+}
+</script>
+
+<template>
+  <div class="pulse-wrap">
+    <div class="pulse-bar-top">
+      <div class="kpi-row">
+        <div class="kpi">
+          <span>峰值</span>
+          <b>{{ stats.peakText }}</b>
+          <em>{{ stats.peakLabel }}</em>
+        </div>
+        <div class="kpi">
+          <span>活跃均值</span>
+          <b>{{ stats.avgText }}</b>
+        </div>
+        <div class="kpi">
+          <span>缓存命中</span>
+          <b>{{ stats.hitRate }}</b>
+        </div>
+        <div class="kpi">
+          <span>请求</span>
+          <b>{{ stats.sumEvents }}</b>
+        </div>
+      </div>
+      <div class="metric-tabs" role="tablist" aria-label="指标切换">
+        <button
+          v-for="tab in metricTabs"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          :aria-selected="metric === tab.key"
+          :class="{ active: metric === tab.key }"
+          @click="metric = tab.key"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+    </div>
+
+    <div class="stage" @mouseleave="emit('leave')">
+      <svg
+        class="chart-svg"
+        :viewBox="`0 0 ${W} ${H}`"
+        preserveAspectRatio="xMidYMid meet"
+        role="group"
+        :aria-label="hourly ? '分时脉冲双轴图，左右方向键切换时段' : '每日脉冲双轴图，左右方向键切换日期'"
+      >
+        <defs>
+          <linearGradient :id="`pulse-grad-${uid}`" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" :stop-color="palette.top" />
+            <stop offset="100%" :stop-color="palette.bottom" stop-opacity="0.86" />
+          </linearGradient>
+          <pattern :id="`pulse-partial-${uid}`" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="6" height="6" :fill="palette.bottom" fill-opacity="0.32" />
+            <rect width="2.5" height="6" :fill="palette.top" fill-opacity="0.9" />
+          </pattern>
+          <filter :id="`pulse-glow-${uid}`" x="-30%" y="-20%" width="160%" height="150%">
+            <feGaussianBlur stdDeviation="3.2" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        <!-- 水平网格与双轴刻度 -->
+        <g aria-hidden="true">
+          <template v-for="(tick, idx) in yTicks" :key="tick.exact">
+            <line
+              :x1="padL"
+              :y1="padT + (plotH * idx) / (yTicks.length - 1)"
+              :x2="W - padR"
+              :y2="padT + (plotH * idx) / (yTicks.length - 1)"
+              class="grid-line"
+              :class="{ base: idx === yTicks.length - 1 }"
+            />
+            <text
+              :x="padL - 7"
+              :y="padT + (plotH * idx) / (yTicks.length - 1) + 3.5"
+              text-anchor="end"
+              class="axis-text"
+            >
+              {{ tick.label }}
+            </text>
+            <text
+              v-if="stats.maxEvents > 0n"
+              :x="W - padR + 7"
+              :y="padT + (plotH * idx) / (yTicks.length - 1) + 3.5"
+              text-anchor="start"
+              class="axis-req"
+            >
+              {{ idx === yTicks.length - 1 ? '0' : idx === 0 ? number(String(stats.eventCeil)) : number(String(stats.eventCeil / 2n)) }}
+            </text>
+          </template>
+        </g>
+
+        <!-- 均值参考线 -->
+        <g v-if="layout.avgY != null" aria-hidden="true">
+          <line
+            :x1="padL"
+            :y1="layout.avgY"
+            :x2="W - padR"
+            :y2="layout.avgY"
+            class="avg-line"
+            :stroke="palette.accent"
+          />
+          <text
+            :x="W - padR - 3"
+            :y="Math.max(padT + 9, layout.avgY - 4)"
+            text-anchor="end"
+            class="avg-label"
+            :fill="palette.accent"
+          >
+            均值 {{ stats.avgText }}
+          </text>
+        </g>
+
+        <!-- 垂直准星 -->
+        <line
+          v-if="activeIndex != null && layout.items[activeIndex]"
+          :x1="layout.items[activeIndex].cx"
+          :y1="padT"
+          :x2="layout.items[activeIndex].cx"
+          :y2="padT + plotH"
+          class="guide-line"
+        />
+
+        <!-- 柱体层 -->
+        <g :class="{ inspecting: activeIndex != null }">
+          <g
+            v-for="item in layout.items"
+            :key="item.slot.key"
+            class="col"
+            :class="{ selected: activeIndex === item.i }"
+          >
+            <rect
+              v-if="item.h > 0"
+              class="bar"
+              :class="{ partial: item.isPartial, zero: item.isZero }"
+              :x="item.x"
+              :y="item.y"
+              :width="item.barW"
+              :height="item.h"
+              :rx="Math.min(5, item.barW / 2)"
+              :fill="item.isPartial ? `url(#pulse-partial-${uid})` : item.isZero ? palette.bottom : `url(#pulse-grad-${uid})`"
+              :filter="item.isPeak ? `url(#pulse-glow-${uid})` : undefined"
+            />
+            <rect
+              v-if="item.h > 5 && !item.isPartial"
+              :x="item.x + 1"
+              :y="item.y"
+              :width="Math.max(0, item.barW - 2)"
+              height="1.6"
+              rx="0.8"
+              fill="#fff"
+              opacity="0.5"
+            />
+            <text
+              v-else-if="item.isUnknown"
+              :x="item.cx"
+              :y="padT + plotH - 6"
+              text-anchor="middle"
+              class="unknown-mark"
+            >—</text>
+            <g v-if="item.isPeak" :transform="`translate(${item.cx}, ${Math.max(10, item.y - 9)})`" aria-hidden="true">
+              <rect x="-18" y="-7.5" width="36" height="14" rx="7" :fill="palette.accent" />
+              <text x="0" y="2.5" text-anchor="middle" class="peak-badge">MAX</text>
+            </g>
+            <text
+              v-if="item.showTick"
+              :x="item.cx"
+              :y="H - 7"
+              text-anchor="middle"
+              class="x-tick"
+              :class="{ active: activeIndex === item.i }"
+            >
+              {{ item.slot.label }}
+            </text>
+          </g>
+        </g>
+
+        <!-- 请求次数折线 -->
+        <g v-if="layout.reqPath" aria-hidden="true">
+          <path :d="layout.reqPath" class="req-line" />
+          <circle
+            v-for="item in layout.items"
+            :key="'d-' + item.slot.key"
+            :cx="item.cx"
+            :cy="item.evY"
+            :r="activeIndex === item.i ? 4.4 : slots.length > 20 ? 2.2 : 3"
+            class="req-dot"
+            :class="{ active: activeIndex === item.i }"
+          />
+        </g>
+
+        <!-- 交互与键盘焦点热区 -->
+        <g>
+          <rect
+            v-for="item in layout.items"
+            :key="'z-' + item.slot.key"
+            class="slot-zone"
+            :x="padL + layout.stepX * item.i"
+            :y="padT"
+            :width="layout.stepX"
+            :height="plotH + padB"
+            role="img"
+            :aria-label="item.slot.title"
+            :tabindex="item.i === tabStop ? 0 : -1"
+            @mouseenter="onInteract($event, item.i, 'hover')"
+            @focus="onInteract($event, item.i, 'focus')"
+            @blur="emit('blur')"
+            @keydown="onKey($event, item.i)"
+          />
+        </g>
+      </svg>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.pulse-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 8px;
+}
+.pulse-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kpi-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.kpi {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  background: var(--hover);
+  border-radius: var(--radius);
+  padding: 3px 8px;
+  font-size: var(--caption);
+}
+.kpi span, .kpi em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 0.6875rem;
+}
+.kpi b {
+  color: var(--text);
+  font-weight: 600;
+}
+.metric-tabs {
+  display: inline-flex;
+  background: var(--well);
+  border-radius: var(--radius);
+  padding: 2px;
+  gap: 2px;
+}
+.metric-tabs button {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 0.6875rem;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: calc(var(--radius) - 2px);
+}
+.metric-tabs button.active {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--switch-shadow);
+}
+.stage {
+  flex: 1;
+  min-height: clamp(118px, calc(32vh - 94px), 270px);
+  display: flex;
+  align-items: stretch;
+}
+.chart-svg {
+  width: 100%;
+  height: 100%;
+  stroke-width: initial;
+  overflow: visible;
+}
+.grid-line {
+  stroke: var(--rule);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+.grid-line.base {
+  stroke-dasharray: none;
+}
+.axis-text, .x-tick {
+  fill: var(--tertiary);
+  font-size: 10px;
+}
+.axis-req {
+  fill: #e08b20;
+  font-size: 9.5px;
+  opacity: 0.85;
+}
+.x-tick.active {
+  fill: var(--accent);
+  font-weight: 650;
+}
+.avg-line {
+  stroke-width: 1.1;
+  stroke-dasharray: 5 4;
+  stroke-opacity: 0.48;
+}
+.avg-label {
+  font-size: 9.5px;
+  font-weight: 600;
+}
+.guide-line {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  stroke-opacity: 0.55;
+}
+.col {
+  transition: opacity 150ms ease;
+}
+.inspecting .col:not(.selected) {
+  opacity: 0.34;
+}
+.bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: grow 260ms var(--ease-apple);
+  transition: opacity 150ms ease;
+}
+@keyframes grow {
+  from { transform: scaleY(0); }
+}
+.unknown-mark {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.peak-badge {
+  fill: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.req-line {
+  fill: none;
+  stroke: #e08b20;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.req-dot {
+  fill: var(--surface);
+  stroke: #e08b20;
+  stroke-width: 1.8;
+  transition: r 140ms var(--ease-apple);
+}
+.req-dot.active {
+  fill: #e08b20;
+}
+.slot-zone {
+  fill: transparent;
+  cursor: crosshair;
+}
+.slot-zone:focus-visible {
+  outline: none;
+  stroke: var(--focus);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+@media (max-height: 740px) {
+  .pulse-wrap { gap: 2px; }
+  .kpi-row { display: none; }
+  .pulse-bar-top { justify-content: flex-end; }
+  .metric-tabs button { height: 20px; padding: 0 6px; }
+  .stage { min-height: 0; height: 108px; max-height: 108px; }
+}
+</style>

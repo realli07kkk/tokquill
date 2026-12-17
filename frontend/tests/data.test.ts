@@ -1,9 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  number, tokens, tokensCompact, time, project, ratio, flexWeight, day, series, note, scale, windowRows, rowHeight, composition,
+  number, tokens, tokensCompact, time, project, ratio, flexWeight, day, series, hourlySeries, note, scale, windowRows, rowHeight, composition,
   historyRecords, heatmapGrid, type Bucket, type Metric,
 } from '../src/data.ts'
+import {
+  CHART_STYLES, DEFAULT_CHART_STYLE, normalizeChartStyle, buildChartSlots, normBig, niceCeilingBig,
+  cacheHitPercent, avgTokensPerEvent, log10Big, smoothPath, previewChartSample,
+} from '../src/chart.ts'
 test('整数精度和缺项', () => {
   assert.equal(number('9223372036854775807'), '9,223,372,036,854,775,807')
   assert.equal(number(null), '—')
@@ -29,7 +33,24 @@ test('UTC 跨年与缺失日期', () => {
   assert.equal(days[5].bucket, undefined)
 })
 
-test('构成条要求总量、输入合计与四项同时完整，保留零和大整数', () => {
+test('按小时序列固定 24 小时并忽略空键归档桶', () => {
+  const b = (key: string | null, sum: string): Bucket => ({
+    key,
+    event_count: '1',
+    metrics: { total: { sum, known: '1', quality: 'Complete' } },
+  })
+  const hours = hourlySeries([b(null, '999'), b('2026-12-17 09', '120'), b('2026-12-17 23', '340')], '2026-12-17')
+  assert.equal(hours.length, 24)
+  assert.equal(hours[0].label, '00:00')
+  assert.equal(hours[0].bucket, undefined)
+  assert.equal(hours[9].key, '2026-12-17 09')
+  assert.equal(hours[9].title, '2026-12-17 09:00–09:59')
+  assert.equal(hours[9].bucket?.metrics.total.sum, '120')
+  assert.equal(hours[23].label, '23:00')
+  assert.equal(hours[23].bucket?.metrics.total.sum, '340')
+})
+
+test('构成条在总量、输入合计与输出完整时保留已知分项并单列未拆分输入，不倒推分项', () => {
   const full = (sum: string): Metric => ({ sum, known: '2', quality: 'Complete' })
   const bucket: Bucket = {
     key: null, event_count: '2',
@@ -39,8 +60,11 @@ test('构成条要求总量、输入合计与四项同时完整，保留零和�
     },
   }
   const { metrics } = bucket
-  assert.deepEqual(composition(bucket), { input: '30', cache_read: '70', cache_write: '0', output: '12' })
-  for (const key of Object.keys(metrics)) {
+  assert.deepEqual(composition(bucket), {
+    input: '30', cache_read: '70', cache_write: '0', unsplit_input: '0', output: '12',
+  })
+  // 顶层三项（输入合计、输出、总量）缺失或不完整时不得绘制构成
+  for (const key of ['input_total', 'output', 'total'] as const) {
     for (const incomplete of [
       { sum: null, known: '0', quality: 'Unknown' },
       { sum: '0', known: '1', quality: 'Partial' },
@@ -48,6 +72,20 @@ test('构成条要求总量、输入合计与四项同时完整，保留零和�
       assert.equal(composition({ ...bucket, metrics: { ...metrics, [key]: incomplete } }), null)
     }
   }
+  // 输入分项部分已知或未知时，保留已知部分并将差额归入未拆分输入
+  assert.deepEqual(
+    composition({
+      ...bucket,
+      metrics: {
+        ...metrics,
+        input: { sum: '20', known: '1', quality: 'Partial' },
+        cache_write: { sum: null, known: '0', quality: 'Unknown' },
+      },
+    }),
+    { input: '20', cache_read: '70', cache_write: '0', unsplit_input: '10', output: '12' },
+  )
+  // 已知分项之和大于输入合计时拒绝绘制
+  assert.equal(composition({ ...bucket, metrics: { ...metrics, input: full('40') } }), null)
   assert.equal(composition({ ...bucket, metrics: { ...metrics, input_total: full('101') } }), null)
   assert.equal(composition({ ...bucket, event_count: '3' }), null, '已知数必须匹配事件数')
   assert.equal(composition({ key: null, event_count: '0', metrics: {} }), null)
@@ -57,6 +95,7 @@ test('构成条要求总量、输入合计与四项同时完整，保留零和�
   metrics.output = full('1')
   metrics.total = full('9223372036854775807')
   assert.equal(composition(bucket)?.input, '9223372036854775806')
+  assert.equal(composition(bucket)?.unsplit_input, '0')
   metrics.output = full('2')
   assert.equal(composition(bucket), null, '超过安全整数时仍能识别 1 Token 的差异')
 })
@@ -187,4 +226,54 @@ test('热力图按周对齐并区分未知、零值、多档活跃度与超长�
   const longGrid = heatmapGrid(rows, '2020-01-01', '2026-12-10')
   assert.equal(longGrid.clipped, true)
   assert.equal(longGrid.windowStart, '2025-12-11')
+})
+
+test('图表样式规范化、大整数归一化、缓存命中率、对数与归档单日回退', () => {
+  assert.equal(CHART_STYLES.length, 5)
+  assert.equal(normalizeChartStyle('butterfly'), 'butterfly')
+  assert.equal(normalizeChartStyle('sparkboard'), 'sparkboard')
+  assert.equal(normalizeChartStyle('unknown-style'), DEFAULT_CHART_STYLE)
+  assert.equal(normalizeChartStyle(null), DEFAULT_CHART_STYLE)
+
+  assert.equal(normBig(9223372036854775807n, 9223372036854775807n), 1)
+  assert.equal(normBig(500n, 1000n), 0.5)
+  assert.equal(normBig(0n, 1000n), 0)
+  assert.equal(normBig(null, 1000n), 0)
+  assert.equal(niceCeilingBig(0n), 4n)
+  assert.equal(niceCeilingBig(1998702n), 2000000n)
+
+  const bucket: Bucket = {
+    key: '2026-12-17 15',
+    event_count: '4',
+    metrics: {
+      cache_read: { sum: '950', known: '4', quality: 'Complete' },
+      input_total: { sum: '1000', known: '4', quality: 'Complete' },
+      total: { sum: '1020', known: '4', quality: 'Complete' },
+    },
+  }
+  assert.equal(cacheHitPercent(bucket), 95)
+  assert.equal(avgTokensPerEvent(bucket), 255n)
+  assert.equal(cacheHitPercent({ key: null, event_count: '1', metrics: { input_total: { sum: '0', known: '1', quality: 'Complete' }, cache_read: { sum: '0', known: '1', quality: 'Complete' } } }), null)
+
+  assert.equal(log10Big(null), null)
+  assert.equal(log10Big(0n), null)
+  assert(Math.abs((log10Big(1000000n) ?? 0) - 6) < 1e-9)
+  assert(Math.abs((log10Big(10n ** 18n) ?? 0) - 18) < 1e-6)
+  assert.match(smoothPath([[0, 100], [50, 20], [100, 100]], 100, 0), /^M0\.0,100\.0 C/)
+
+  const archivedSlots = buildChartSlots(
+    [{ key: null, event_count: '5', metrics: { total: { sum: '100', known: '5', quality: 'Complete' } } }],
+    '2026-01-01',
+    '2026-01-01',
+    'hour',
+    true,
+  )
+  assert.equal(archivedSlots.length, 1)
+  assert.equal(archivedSlots[0].label, '01/01')
+
+  const sampleH = previewChartSample('hour')
+  assert.equal(sampleH.start, sampleH.end)
+  assert(sampleH.rows.length > 0 && sampleH.rows.every((r) => r.key?.startsWith(sampleH.start + ' ')))
+  const sampleD = previewChartSample('day')
+  assert.equal(sampleD.rows.length, 7)
 })

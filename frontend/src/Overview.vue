@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import { composition, flexWeight, number, tokens, note, ratio, value, type Bucket, type Summary } from './data'
+import type { ChartStyle } from './chart'
 import Segments from './Segments.vue'
 import UsageChart from './UsageChart.vue'
 
@@ -11,7 +12,9 @@ const props = defineProps<{
   models: Bucket[]
   start: string
   end: string
+  granularity: 'hour' | 'day'
   today: boolean
+  chartStyle: ChartStyle
   group: string
   names: Record<string, string>
   label: (key: string | null, by: string) => string | null
@@ -32,7 +35,15 @@ const metrics = [
   { key: 'cache_write', title: '缓存写入' },
   { key: 'output', title: '输出' },
 ] as const
+const barSegments = [
+  { key: 'input', title: '普通输入' },
+  { key: 'cache_read', title: '缓存读取' },
+  { key: 'cache_write', title: '缓存写入' },
+  { key: 'unsplit_input', title: '未拆分输入' },
+  { key: 'output', title: '输出' },
+] as const
 const parts = computed(() => composition(props.summary))
+const hasUnsplit = computed(() => Boolean(parts.value && parts.value.unsplit_input !== '0'))
 const partWeights = computed(() => {
   if (!parts.value) return null
   const total = value(props.summary)
@@ -40,8 +51,13 @@ const partWeights = computed(() => {
     input: flexWeight(parts.value.input, total),
     cache_read: flexWeight(parts.value.cache_read, total),
     cache_write: flexWeight(parts.value.cache_write, total),
+    unsplit_input: flexWeight(parts.value.unsplit_input, total),
     output: flexWeight(parts.value.output, total),
   }
+})
+const visibleSegments = computed(() => {
+  if (!parts.value || !partWeights.value) return []
+  return barSegments.filter((seg) => seg.key !== 'unsplit_input' || parts.value!.unsplit_input !== '0')
 })
 const compositionLabel = computed(() => {
   if (!parts.value) {
@@ -50,9 +66,10 @@ const compositionLabel = computed(() => {
       ? '总量为零，无占比'
       : '数据不完整，暂不显示构成占比'
   }
-  return metrics.map(({ key, title }) =>
-    title + ' ' + ratio(value(props.summary, key), value(props.summary)).toFixed(1) + '%',
-  ).join('，')
+  const total = value(props.summary)
+  return visibleSegments.value
+    .map(({ key, title }) => title + ' ' + ratio(parts.value![key], total).toFixed(1) + '%')
+    .join('，')
 })
 const metricKeys = ['input_total', 'output', 'total'] as const
 const exactTip = (v?: string | null) => (v == null ? undefined : number(v) + ' token')
@@ -152,6 +169,13 @@ function drill(event: MouseEvent, bucket: Bucket) {
       <div class="summary-head">
         <h2>总 Token</h2>
         <span>{{ number(summary.event_count) }} 次请求</span>
+        <span
+          v-if="hasUnsplit && parts"
+          class="unsplit-pill"
+          :title="'部分来源仅上报输入合计，未拆分明细共 ' + exactTip(parts.unsplit_input)"
+        >
+          <i class="unsplit_input"></i>未拆分输入 {{ tokens(parts.unsplit_input) }}
+        </span>
       </div>
       <div class="summary-main">
         <strong
@@ -178,7 +202,7 @@ function drill(event: MouseEvent, bucket: Bucket) {
       >
         <template v-if="partWeights">
           <i
-            v-for="m in metrics"
+            v-for="m in visibleSegments"
             :key="m.key"
             :class="m.key"
             :style="{ flexGrow: partWeights[m.key] }"
@@ -187,7 +211,7 @@ function drill(event: MouseEvent, bucket: Bucket) {
       </div>
       <dl>
         <div v-for="m in metrics" :key="m.key">
-          <dt><i :class="parts ? m.key : undefined"></i>{{ m.title }}</dt>
+          <dt><i :class="parts && value(summary, m.key) != null ? m.key : undefined"></i>{{ m.title }}</dt>
           <dd class="selectable" :title="exactTip(value(summary, m.key))">
             {{ tokens(value(summary, m.key)) }}
             <span v-if="note(summary, m.key)" class="quality">{{ note(summary, m.key) }}</span>
@@ -196,7 +220,14 @@ function drill(event: MouseEvent, bucket: Bucket) {
       </dl>
     </section>
     <div class="overview-charts">
-      <UsageChart :rows="daily" :start="start" :end="end" :today="today" />
+      <UsageChart
+        :rows="daily"
+        :start="start"
+        :end="end"
+        :granularity="granularity"
+        :today="today"
+        :chart-style="chartStyle"
+      />
       <section class="card model-dist" aria-label="模型用量分布">
         <div class="model-head">
           <h2>模型用量分布</h2>
@@ -477,6 +508,18 @@ function drill(event: MouseEvent, bucket: Bucket) {
   border-radius: var(--pill);
   padding: 2px 9px;
 }
+.summary-head .unsplit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+.unsplit-pill i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
 .summary-main {
   margin-top: 4px;
   align-items: baseline;
@@ -550,6 +593,9 @@ dt i {
 }
 .cache_write {
   background: var(--write-bar);
+}
+.unsplit_input {
+  background: repeating-linear-gradient(135deg, var(--quiet) 0 3px, var(--well) 3px 6px);
 }
 .output {
   background: var(--focus);

@@ -5,6 +5,8 @@ import {
   SlidersHorizontal, Trash2, X,
 } from '@lucide/vue'
 import Segments from './Segments.vue'
+import UsageChart from './UsageChart.vue'
+import { CHART_STYLES, previewChartSample, type ChartStyle } from './chart'
 import {
   time,
   size,
@@ -20,6 +22,7 @@ const themes = [
   { value: 'light', label: '浅色' },
   { value: 'dark', label: '深色' },
 ]
+const chartStyleItems = CHART_STYLES.map(({ value, label }) => ({ value, label }))
 const resultLabels: Record<string, string> = {
   success: '成功',
   running: '扫描中',
@@ -34,14 +37,21 @@ const props = defineProps<{
   settings: boolean
   busy: boolean
   mode: string
+  chartStyle: ChartStyle
 }>()
 const emit = defineEmits<{
   theme: [v: string]
+  'chart-style': [v: ChartStyle]
   changed: [id?: string, reloadProjects?: boolean]
   scan: [id: string, replay: boolean]
   error: [e: unknown]
   flash: [msg: string]
 }>()
+const activeChartDesc = computed(
+  () => CHART_STYLES.find((item) => item.value === props.chartStyle)?.desc ?? '',
+)
+const previewGranularity = ref<'hour' | 'day'>('hour')
+const previewData = computed(() => previewChartSample(previewGranularity.value))
 const settings = ref<Settings>(),
   dialog = ref<HTMLDialogElement>(),
   plugin = ref<Plugin>(),
@@ -326,6 +336,50 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
           @update:model-value="emit('theme', $event)"
         />
       </div>
+      <div class="setting chart-style-setting">
+        <div class="chart-style-top">
+          <div class="grow">
+            <span>总览图表</span>
+            <p>{{ activeChartDesc }}</p>
+          </div>
+          <Segments
+            label="总览图表样式"
+            :items="chartStyleItems"
+            :model-value="chartStyle"
+            @update:model-value="emit('chart-style', $event)"
+          />
+        </div>
+        <div class="chart-preview" aria-label="总览图表样例预览">
+          <div class="preview-meta">
+            <span class="preview-tag">样例预览 · 合成数据（支持悬停与内部交互）</span>
+            <div class="preview-range" role="tablist" aria-label="样例时间范围">
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="previewGranularity === 'hour'"
+                :class="{ active: previewGranularity === 'hour' }"
+                @click="previewGranularity = 'hour'"
+              >今日 24h</button>
+              <button
+                type="button"
+                role="tab"
+                :aria-selected="previewGranularity === 'day'"
+                :class="{ active: previewGranularity === 'day' }"
+                @click="previewGranularity = 'day'"
+              >近 7 天</button>
+            </div>
+          </div>
+          <UsageChart
+            embedded
+            :rows="previewData.rows"
+            :start="previewData.start"
+            :end="previewData.end"
+            :granularity="previewGranularity"
+            :today="previewGranularity === 'hour'"
+            :chart-style="chartStyle"
+          />
+        </div>
+      </div>
       <div class="setting">
         <div class="grow">
           <label for="interval">自动扫描</label>
@@ -502,6 +556,68 @@ section {
 }
 .setting, .source {
   padding-block: 11px;
+}
+.chart-style-setting {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.chart-style-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.chart-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-radius: 14px;
+  background: var(--canvas);
+  border: 1px solid var(--rule);
+}
+.preview-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.preview-tag {
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+.preview-range {
+  display: inline-flex;
+  background: var(--well);
+  border-radius: var(--radius);
+  padding: 2px;
+  gap: 2px;
+}
+.preview-range button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 0.6875rem;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: calc(var(--radius) - 2px);
+}
+.preview-range button.active {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--switch-shadow);
+}
+.chart-preview :deep(.chart.embedded) {
+  min-height: 268px;
+}
+@media (max-height: 740px) {
+  .chart-preview :deep(.chart.embedded) {
+    min-height: 172px;
+  }
 }
 .setting + .setting, .source + .source, .source + .plugins {
   border-top: 1px solid var(--rule);

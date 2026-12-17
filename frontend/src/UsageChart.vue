@@ -1,199 +1,291 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { day, flexWeight, note, tokens, ratio, scale, series, value, type Bucket } from './data'
+import {
+  avgTokensPerEvent,
+  buildChartSlots,
+  cacheHitPercent,
+  isSparseDaily,
+  type ChartStyle,
+} from './chart'
+import { note, number, tokens, value, type Bucket } from './data'
+import ButterflyChart from './charts/ButterflyChart.vue'
+import MatrixChart from './charts/MatrixChart.vue'
+import PulseChart from './charts/PulseChart.vue'
+import SparkboardChart from './charts/SparkboardChart.vue'
+import StreamChart from './charts/StreamChart.vue'
 
-const props = defineProps<{ rows: Bucket[]; start: string; end: string; today: boolean }>()
-const bars = computed(() => series(props.rows, props.start, props.end))
-const axis = computed(() => scale(props.rows))
-const ticks = computed(() => axis.value.ticks.filter((_, i) => i % 2 === 0))
-const sparse = computed(() => day(89, props.start) < props.end)
-const partial = computed(() => props.rows.some((b) => b.metrics.total.quality === 'Partial'))
-const labelStep = computed(() => {
-  const count = bars.value.length
-  return count <= 7 ? 1 : Math.min(6, Math.ceil((count - 1) / 6))
-})
-const chart = ref<HTMLElement>()
-const track = ref<HTMLElement>()
-// 超宽日期范围从最近一天开始，仅在创建滚动区域时定位，不干扰后续查看。
-const focusIndex = ref(Math.max(0, bars.value.length - 1))
-const tabStop = computed(() => Math.min(focusIndex.value, bars.value.length - 1))
-watch(
-  track,
-  (el) => {
-    if (el) el.scrollLeft = el.scrollWidth
-  },
-  { flush: 'post' },
+const props = defineProps<{
+  rows: Bucket[]
+  start: string
+  end: string
+  granularity: 'hour' | 'day'
+  today: boolean
+  chartStyle: ChartStyle
+  embedded?: boolean
+}>()
+
+const archivedOnly = computed(
+  () => props.granularity === 'hour' && props.rows.length > 0 && props.rows.every((r) => r.key == null),
 )
+const hasArchivedGap = computed(
+  () =>
+    props.granularity === 'hour' &&
+    props.rows.some((r) => r.key == null) &&
+    props.rows.some((r) => r.key != null),
+)
+const hourly = computed(() => props.granularity === 'hour' && !archivedOnly.value)
+const sparse = computed(() => isSparseDaily(props.granularity, props.start, props.end))
+const slots = computed(() =>
+  buildChartSlots(props.rows, props.start, props.end, props.granularity, archivedOnly.value),
+)
+const scaledRows = computed(() =>
+  hourly.value ? props.rows.filter((r) => r.key != null) : props.rows,
+)
+const partial = computed(() => scaledRows.value.some((b) => b.metrics.total.quality === 'Partial'))
+const heading = computed(() => {
+  if (props.granularity === 'hour') {
+    if (archivedOnly.value) return '当日用量'
+    return props.today ? '今日分时用量' : '分时用量'
+  }
+  return sparse.value ? '有记录的日期' : '每日用量'
+})
+
+const chart = ref<HTMLElement>()
 const hover = ref<number>()
+const focusIndex = ref(Math.max(0, slots.value.length - 1))
+const tabStop = computed(() => Math.min(focusIndex.value, Math.max(0, slots.value.length - 1)))
 const tipX = ref(12)
 const alignLeft = ref(false)
 let chartBounds: DOMRect | null = null
-const detail = computed(() => hover.value == null ? undefined : bars.value[hover.value])
-const totals = [
-  { key: 'input_total', label: '输入合计' },
-  { key: 'output', label: '输出' },
-  { key: 'total', label: '总 Token' },
-]
-function describe(date: string, b?: Bucket) {
-  if (!b) return date + ' 无事件'
-  const values = totals.map(({ key, label }) =>
-    [label, tokens(value(b, key)), note(b, key)].filter(Boolean).join(' '),
-  )
-  return date + ' ' + values.join('，')
-}
-function refreshBounds() {
-  chartBounds = chart.value?.getBoundingClientRect() ?? null
-}
-function inspect(event: Event, index: number) {
-  const slot = event.currentTarget as HTMLElement
-  if (event.type === 'focus') focusIndex.value = index
-  positionTip(slot)
-  hover.value = index
-}
-function positionTip(slot: HTMLElement) {
-  const rect = slot.getBoundingClientRect()
-  const bounds = chartBounds ?? chart.value!.getBoundingClientRect()
+
+watch(
+  [() => props.start, () => props.end, () => props.granularity, () => props.chartStyle],
+  () => {
+    hover.value = undefined
+    focusIndex.value = Math.max(0, slots.value.length - 1)
+  },
+)
+
+const detail = computed(() => (hover.value == null ? undefined : slots.value[hover.value]))
+const showFloatingTip = computed(() => Boolean(detail.value) && props.chartStyle !== 'sparkboard')
+
+const tipRows = [
+  { key: 'total', label: '总 Token', color: 'var(--focus)', bold: true },
+  { key: 'cache_read', label: '缓存读取', color: 'var(--read-bar)', bold: false },
+  { key: 'input', label: '普通输入', color: 'var(--input-bar)', bold: false },
+  { key: 'cache_write', label: '缓存写入', color: 'var(--write-bar)', bold: false },
+  { key: 'output', label: '输出', color: 'var(--output-light)', bold: false },
+] as const
+
+const detailHit = computed(() => {
+  const hr = cacheHitPercent(detail.value?.bucket)
+  return hr == null ? '—' : hr.toFixed(1) + '%'
+})
+const detailAvg = computed(() => {
+  const avg = avgTokensPerEvent(detail.value?.bucket)
+  return avg == null ? '—' : tokens(String(avg))
+})
+
+function positionTip(rect: DOMRect) {
+  const bounds = chartBounds ?? chart.value?.getBoundingClientRect() ?? null
+  if (!bounds) return
   chartBounds = bounds
   const anchorX = rect.left + rect.width / 2 - bounds.left
   const leftSide = anchorX > bounds.width / 2
-  const tipWidth = Math.min(282, Math.max(0, bounds.width - 24))
-  const rawX = leftSide ? anchorX - tipWidth - 34 : anchorX + 34
+  const tipWidth = Math.min(268, Math.max(0, bounds.width - 24))
+  const rawX = leftSide ? anchorX - tipWidth - 22 : anchorX + 22
   const maxX = Math.max(12, bounds.width - tipWidth - 12)
   alignLeft.value = leftSide
   tipX.value = Math.min(maxX, Math.max(12, rawX))
 }
-function clearPointer() {
-  // 键盘切到边缘柱时也会触发滚动，详情跟随焦点保留。
-  const viewport = track.value
-  const focused = viewport?.querySelector<HTMLElement>('.slot:focus-visible')
-  if (viewport && focused && hover.value !== undefined) {
-    const rect = focused.getBoundingClientRect()
-    const bounds = viewport.getBoundingClientRect()
-    if (rect.right > bounds.left && rect.left < bounds.right) {
-      positionTip(focused)
-      hover.value = tabStop.value
-      return
-    }
-  }
+
+function handleInspect(payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }) {
+  if (payload.type === 'focus') focusIndex.value = payload.index
+  positionTip(payload.rect)
+  hover.value = payload.index
+}
+
+function handleLeave() {
   hover.value = undefined
 }
-const resize = new ResizeObserver(() => {
-  chartBounds = null
-  clearPointer()
-})
-onMounted(() => {
-  resize.observe(chart.value!)
-  refreshBounds()
-})
-onUnmounted(() => resize.disconnect())
-function move(event: KeyboardEvent, index: number) {
-  const last = bars.value.length - 1
+
+function handleBlur() {
+  hover.value = undefined
+}
+
+function handleMove(payload: { event: KeyboardEvent; index: number }) {
+  const { event, index } = payload
+  const last = slots.value.length - 1
+  if (last < 0) return
   const keys: Record<string, number> = {
     ArrowLeft: Math.max(0, index - 1),
     ArrowRight: Math.min(last, index + 1),
     Home: 0,
     End: last,
   }
-  if (event.key === 'Escape') hover.value = undefined
-  else if (event.key in keys) {
-    const slot = event.currentTarget as HTMLElement
-    const target = slot.parentElement!.children[keys[event.key]] as HTMLElement
-    target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    if (target === slot) inspect(event, index)
-    else target.focus({ preventScroll: true })
+  if (event.key === 'Escape') {
+    hover.value = undefined
+  } else if (event.key in keys) {
+    const nextIdx = keys[event.key]
+    const current = event.currentTarget as Element
+    const list = current.parentElement?.querySelectorAll<HTMLElement | SVGElement>('[tabindex]')
+    const target = list?.[nextIdx]
+    if (target) {
+      focusIndex.value = nextIdx
+      if (target === current) {
+        handleInspect({ index: nextIdx, rect: target.getBoundingClientRect(), type: 'focus' })
+      } else {
+        target.focus({ preventScroll: true })
+      }
+    }
   } else return
   event.preventDefault()
 }
+
+let lastChartWidth = 0
+const resize = new ResizeObserver((entries) => {
+  const width = Math.round(entries[0]?.contentRect.width ?? 0)
+  chartBounds = null
+  if (width !== lastChartWidth) {
+    lastChartWidth = width
+    hover.value = undefined
+  }
+})
+onMounted(() => {
+  if (chart.value) {
+    chartBounds = chart.value.getBoundingClientRect()
+    lastChartWidth = Math.round(chartBounds.width)
+    resize.observe(chart.value)
+  }
+})
+onUnmounted(() => resize.disconnect())
 </script>
 
 <template>
-  <div class="card chart" ref="chart">
+  <div class="chart" :class="embedded ? 'embedded' : 'card'" :data-chart-style="chartStyle" ref="chart">
     <div class="chart-title">
-      <h2>{{ today ? '近 7 天用量' : sparse ? '有记录的日期' : '每日用量' }}</h2>
+      <h2>{{ heading }}</h2>
       <div class="legend">
-        <span><i class="incoming"></i>输入合计</span>
-        <span><i class="outgoing"></i>输出</span>
+        <span v-if="archivedOnly" class="note-pill">已归档 · 按日汇总</span>
+        <span v-else-if="hasArchivedGap" class="note-pill">含已归档时段</span>
+        <template v-if="chartStyle === 'pulse'">
+          <span><i class="swatch-total"></i>Token 用量</span>
+          <span><i class="line-req"></i>请求数</span>
+        </template>
+        <template v-else-if="chartStyle === 'butterfly'">
+          <span><i class="swatch-read"></i>缓存读</span>
+          <span><i class="swatch-in"></i>普通输入</span>
+          <span><i class="swatch-write"></i>缓存写</span>
+          <span><i class="swatch-out"></i>输出(放大)</span>
+        </template>
+        <template v-else-if="chartStyle === 'stream'">
+          <span><i class="swatch-read"></i>缓存读</span>
+          <span><i class="swatch-in"></i>普通输入</span>
+          <span><i class="swatch-write"></i>输出</span>
+        </template>
+        <template v-else-if="chartStyle === 'matrix'">
+          <span><i class="swatch-peak"></i>边框 = 维度峰值</span>
+        </template>
+        <template v-else>
+          <span><i class="swatch-read"></i>基准 90%</span>
+          <span><i class="line-req"></i>单次均耗</span>
+        </template>
         <span v-if="partial"><i class="partial"></i>已知小计</span>
       </div>
     </div>
+
     <div v-if="!rows.length" class="blank">所选日期内没有事件</div>
-    <div v-else class="plot">
-      <div class="axis" aria-hidden="true">
-        <span v-for="tick in ticks" :key="tick.exact" :title="tick.exact">{{ tick.label }}</span>
-      </div>
-      <div
-        ref="track"
-        class="track"
-        :style="{ '--plot-width': bars.length * 11 + 'px' }"
-        @mouseenter="refreshBounds"
-        @mouseleave="clearPointer"
-        @scroll.passive="clearPointer"
-      >
-        <div class="grid" aria-hidden="true">
-          <i v-for="tick in ticks" :key="tick.exact"></i>
-        </div>
-        <div
-          class="bars"
-          :class="{ inspecting: detail }"
-          role="group"
-          aria-label="每日用量，左右方向键切换日期"
-        >
-          <div
-            v-for="({ date, bucket }, i) in bars"
-            :key="date"
-            v-memo="[bucket, axis, bars.length, i === tabStop, i === hover]"
-            class="slot"
-            :class="{ selected: i === hover }"
-            role="img"
-            :aria-label="describe(date, bucket)"
-            :tabindex="i === tabStop ? 0 : -1"
-            @mouseenter="inspect($event, i)"
-            @focus="inspect($event, i)"
-            @blur="hover = undefined"
-            @keydown="move($event, i)"
-          >
-            <div
-              v-if="value(bucket) != null"
-              class="bar"
-              :class="{ partial: bucket?.metrics.total.quality === 'Partial', zero: value(bucket) === '0' }"
-              :style="{ height: ratio(value(bucket), axis.ceiling) + '%' }"
-            >
-              <template v-if="bucket?.metrics.total.quality === 'Complete'">
-                <i
-                  v-if="value(bucket, 'output') !== '0'"
-                  class="outgoing"
-                  :style="{ flexGrow: flexWeight(value(bucket, 'output'), value(bucket)) }"
-                ></i>
-                <i
-                  v-if="value(bucket, 'input_total') !== '0'"
-                  class="incoming"
-                  :style="{ flexGrow: flexWeight(value(bucket, 'input_total'), value(bucket)) }"
-                ></i>
-              </template>
-            </div>
-            <span v-else-if="bucket" class="unknown">—</span>
-            <span v-if="(bars.length - 1 - i) % labelStep === 0" class="date">
-              {{ date.slice(5).replace('-', '/') }}
-            </span>
-          </div>
-        </div>
-      </div>
-    </div>
+    <template v-else>
+      <PulseChart
+        v-if="chartStyle === 'pulse'"
+        :slots="slots"
+        :rows="scaledRows"
+        :hourly="hourly"
+        :active-index="hover"
+        :tab-stop="tabStop"
+        @inspect="handleInspect"
+        @leave="handleLeave"
+        @blur="handleBlur"
+        @move="handleMove"
+      />
+      <ButterflyChart
+        v-else-if="chartStyle === 'butterfly'"
+        :slots="slots"
+        :rows="scaledRows"
+        :hourly="hourly"
+        :active-index="hover"
+        :tab-stop="tabStop"
+        @inspect="handleInspect"
+        @leave="handleLeave"
+        @blur="handleBlur"
+        @move="handleMove"
+      />
+      <StreamChart
+        v-else-if="chartStyle === 'stream'"
+        :slots="slots"
+        :rows="scaledRows"
+        :hourly="hourly"
+        :active-index="hover"
+        :tab-stop="tabStop"
+        @inspect="handleInspect"
+        @leave="handleLeave"
+        @blur="handleBlur"
+        @move="handleMove"
+      />
+      <MatrixChart
+        v-else-if="chartStyle === 'matrix'"
+        :slots="slots"
+        :rows="scaledRows"
+        :hourly="hourly"
+        :active-index="hover"
+        :tab-stop="tabStop"
+        @inspect="handleInspect"
+        @leave="handleLeave"
+        @blur="handleBlur"
+        @move="handleMove"
+      />
+      <SparkboardChart
+        v-else
+        :slots="slots"
+        :rows="scaledRows"
+        :hourly="hourly"
+        :active-index="hover"
+        :tab-stop="tabStop"
+        @inspect="handleInspect"
+        @leave="handleLeave"
+        @blur="handleBlur"
+        @move="handleMove"
+      />
+    </template>
+
     <div
-      v-if="detail"
+      v-if="showFloatingTip && detail"
       class="tip"
       :class="{ left: alignLeft }"
       aria-hidden="true"
       :style="{ '--tx': tipX + 'px' }"
     >
-      <strong>{{ detail.date }}</strong>
+      <div class="tip-head">
+        <strong>{{ detail.title }}</strong>
+        <span v-if="detail.bucket" class="tip-req">{{ number(detail.bucket.event_count) }} 次请求</span>
+      </div>
       <template v-if="detail.bucket">
-        <div v-for="m in totals" :key="m.key">
-          {{ m.label }}<b>{{ tokens(value(detail.bucket, m.key)) }}</b>
+        <div v-for="m in tipRows" :key="m.key" class="tip-row" :class="{ bold: m.bold }">
+          <span class="tip-lbl"><i :style="{ background: m.color }"></i>{{ m.label }}</span>
+          <b>{{ tokens(value(detail.bucket, m.key)) }}</b>
           <small v-if="note(detail.bucket, m.key)">{{ note(detail.bucket, m.key) }}</small>
         </div>
+        <div class="tip-sep"></div>
+        <div class="tip-row">
+          <span class="tip-lbl">缓存命中率</span>
+          <b>{{ detailHit }}</b>
+        </div>
+        <div class="tip-row">
+          <span class="tip-lbl">单次均耗</span>
+          <b>{{ detailAvg }}</b>
+        </div>
       </template>
-      <div v-else>无事件</div>
+      <div v-else class="tip-empty">无事件</div>
     </div>
   </div>
 </template>
@@ -204,7 +296,14 @@ function move(event: KeyboardEvent, index: number) {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 8px;
   padding: var(--space) var(--inset);
+}
+.chart.embedded {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 12px 14px;
 }
 .chart-title, .legend, .legend span {
   display: flex;
@@ -216,185 +315,151 @@ function move(event: KeyboardEvent, index: number) {
   flex-wrap: wrap;
 }
 .legend {
-  gap: 16px;
+  gap: 12px;
   color: var(--muted);
   font-size: var(--caption);
+  flex-wrap: wrap;
 }
 .legend span {
-  gap: 6px;
+  gap: 5px;
 }
 .legend i {
-  width: 9px;
-  height: 9px;
-  border-radius: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+  flex: none;
 }
-.incoming {
-  background: linear-gradient(var(--input-light), var(--input-bar));
+.swatch-total {
+  background: linear-gradient(var(--input-light), var(--focus));
 }
-.outgoing {
-  background: linear-gradient(var(--output-light), var(--focus));
+.swatch-read {
+  background: var(--read-bar);
+}
+.swatch-in {
+  background: var(--input-bar);
+}
+.swatch-write {
+  background: var(--write-bar);
+}
+.swatch-out {
+  background: var(--focus);
+}
+.swatch-peak {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+}
+.legend i.line-req {
+  width: 12px;
+  height: 2.5px;
+  border-radius: 2px;
+  background: #e08b20;
 }
 .partial {
   background: repeating-linear-gradient(135deg, var(--highlight) 0 3px, var(--input-bar) 3px 5px);
   box-shadow: inset 0 0 0 1px var(--highlight);
 }
-.plot {
-  display: flex;
-  flex: 1;
-  min-height: clamp(120px, calc(36vh - 102px), 320px);
-  margin-top: 8px;
-  font-size: var(--caption);
-  color: var(--tertiary);
+.note-pill {
+  background: var(--hover);
+  border-radius: var(--pill);
+  padding: 2px 8px;
 }
 .blank {
   flex: 1;
 }
-.axis, .grid {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  pointer-events: none;
-}
-.axis {
-  align-items: flex-end;
-  padding: 10px 12px 28px 0;
-  line-height: 0;
-}
-.track {
-  flex: 1;
-  min-width: 0;
-  position: relative;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-.grid, .bars {
-  position: absolute;
-  inset: 10px 0 28px;
-  min-width: var(--plot-width);
-}
-.grid i {
-  border-top: 1px solid var(--rule);
-}
-.bars {
-  display: flex;
-  padding-inline: 20px;
-}
-.slot {
-  scroll-margin-inline: 20px;
-  flex: 1;
-  display: flex;
-  justify-content: center;
-  align-items: flex-end;
-  position: relative;
-  min-width: 0;
-}
-.slot.selected::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 50%;
-  width: 1px;
-  background: var(--quiet);
-}
-.inspecting .slot:not(.selected) .bar {
-  opacity: 0.35;
-}
-.selected .date, .selected .unknown {
-  color: var(--accent);
-  font-weight: 600;
-}
-.slot:focus-visible {
-  outline-offset: -2px;
-  outline-width: 1px;
-  border-radius: var(--radius);
-}
-.bar {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: min(1.5px, 8%);
-  width: 56%;
-  max-width: 46px;
-  min-height: 2px;
-  border-radius: 5px 5px 1px 1px;
-  overflow: hidden;
-  transform-origin: bottom;
-  animation: grow 260ms var(--ease-apple);
-  transition: height 240ms var(--ease-apple), opacity 150ms ease, transform 200ms var(--ease-apple);
-}
-.bar i {
-  flex-basis: 0;
-  border-radius: 1px;
-  transition: flex-grow 240ms var(--ease-apple);
-}
-@keyframes grow {
-  from { transform: scaleY(0); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .selected .bar {
-    transform: scaleX(1.08);
-  }
-}
-.zero:not(.partial) {
-  background: var(--focus);
-}
-.unknown {
-  color: var(--muted);
-}
-.date {
-  position: absolute;
-  bottom: -26px;
-}
 .tip {
-  --width: min(282px, 100% - 24px);
+  --width: min(268px, 100% - 24px);
   position: absolute;
-  top: 50%;
+  top: 52%;
   left: 0;
+  z-index: 6;
   transform: translate3d(var(--tx), -50%, 0);
   width: var(--width);
-  padding: 12px 14px;
+  padding: 10px 12px;
   color: var(--text);
   border: 1px solid var(--edge);
   background: var(--glass);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   box-shadow: var(--float-shadow);
-  border-radius: 14px;
+  border-radius: 13px;
   font-size: var(--caption);
   pointer-events: none;
   will-change: transform;
-  animation: reveal 200ms var(--ease-apple);
+  animation: reveal 180ms var(--ease-apple);
 }
 @keyframes reveal {
   from { transform: translate3d(var(--tx), -46%, 0) scale(0.97); opacity: 0; }
 }
-.tip div {
+.tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+}
+.tip-req {
+  font-size: 0.6875rem;
+  color: var(--accent);
+  background: var(--selection);
+  padding: 1px 7px;
+  border-radius: var(--pill);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tip-row {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
+  align-items: center;
   gap: 0 6px;
-  margin-top: 4px;
+  margin-top: 3px;
   color: var(--muted);
 }
-.tip b {
+.tip-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tip-lbl i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.tip-row b {
   color: var(--text);
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.tip div:last-child b {
+.tip-row.bold b {
   font-weight: 650;
 }
-.tip small {
+.tip-row small {
   text-align: right;
   width: 100%;
-  font-size: inherit;
+  font-size: 0.6875rem;
   color: var(--amber);
 }
+.tip-sep {
+  height: 1px;
+  background: var(--rule);
+  margin: 5px 0 3px;
+}
+.tip-empty {
+  color: var(--muted);
+  margin-top: 4px;
+}
 @media (max-height: 740px) {
-  .tip {
-    top: calc(50% + 10px);
-    padding-block: 7px;
+  .chart {
+    padding-block: 10px;
+    gap: 5px;
   }
-  .tip div { margin-top: 2px; }
-  .tip small { line-height: 1.15; }
+  .tip {
+    top: calc(50% + 8px);
+    padding: 7px 10px;
+  }
+  .tip-row { margin-top: 2px; }
 }
 </style>

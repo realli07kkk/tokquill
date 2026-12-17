@@ -130,7 +130,19 @@ const api = {
           ...row('', empty ? 0 : units),
           groups: empty || !units
             ? []
-            : g === 'day'
+            : g === 'hour'
+              ? [
+                  [0, 6],
+                  [4, 10],
+                  [8, 7],
+                  [12, 13],
+                  [16, 4],
+                  [20, 9],
+                  [23, 16],
+                ].map(([h, n]) =>
+                  row(`${r.filter.from} ${String(h).padStart(2, '0')}`, Math.max(1, Math.round((n * units) / 16))),
+                )
+              : g === 'day'
               ? [6, 10, 7, 13, 4, 9, 16]
                   .map((n, i) => row(day(i - 6), Math.max(1, Math.round((n * units) / 16))))
                   .filter((b) => b.key >= r.filter.from && b.key < r.filter.to)
