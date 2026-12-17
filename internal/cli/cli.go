@@ -26,7 +26,7 @@ tokquill [--workspace DIR] [--json] [命令]
   plugins trust DIR --fingerprint SHA256
   plugins revoke ID
   rescan [--agent ID [--root-id ID] [--replay]]
-  overview [--from YYYY-MM-DD --to YYYY-MM-DD] [--group-by day|agent|project|model]
+  overview [--from YYYY-MM-DD --to YYYY-MM-DD] [--group-by day|hour|agent|project|model]
   recent events [--limit 50 --cursor CURSOR]
 
 两种查询均可用 --agent ID --model MODEL --project KEY --from DATE --to DATE
