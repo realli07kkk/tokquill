@@ -238,3 +238,12 @@ Token 数量在达到 1 万后以 BigInt 舍入切换万、千万、亿三档显
 ### 总览图表时间筛选对齐、按小时聚合与多样式切换
 
 修复总览页图表未随顶部时间筛选对齐的问题：此前选择「今日」时图表仍强制回退为近 7 天按日柱状图。存储层 `Overview` 新增 `group_by=hour` 支持，按请求时区偏移对齐本地小时界（格式 `YYYY-MM-DD HH`），保留 UTC 存储；对已归档且无小时明细的旧日桶以空键返回且保持总量精确，不伪造分时分布。CLI `overview --group-by` 同步支持 `hour`。前端移除 `span === 1` 的 7 天强行回退，单日范围（「今日」或自定义起止同日）查询按小时聚合呈现 24 小时分时分布（已归档单日回退为当日汇总并标注），多日范围严格按所选起止日期呈现每日用量，并以快照元数据避免切换期间图轴错配。同步实现 5 套总览图表样式（脉冲双轴、镜像蝶形、流光面积、极光矩阵、精密四轨），支持在「设置 → 偏好设置 → 总览图表」切换并持久化，且在设置页内嵌实时合成数据交互预览（支持切换今日 24h / 近 7 天与悬停交互，无需切回首页），均基于 BigInt 安全缩放并保留未知、零值、部分小计、键盘导航与减少动态效果支持。总览顶部构成条在总量、输入合计与输出完整但输入分项不全时，保留已知分项上色并将差额单独以灰斜纹标注为「未拆分输入」，不倒推分项。新增 Go 时区/跨日/半小时偏移/负偏移/归档空键单测、前端 11 项单元测试与离线 Chromium 全 5 种图表切换/持久化/零溢出回归，通过 gofmt、Go vet/test/race、前端类型检查/单测/构建、离线 Chromium 回归与签名脚本检查。未做 Windows 与 Intel Mac 实机运行。
+
+### 前端极致流畅度性能优化
+
+围绕 macOS WKWebView 120Hz 交互与切页零延迟体验完成全链路前端性能优化：
+- **状态与缓存**：所有只读后端响应切换为 `shallowRef` 消除深层 Proxy 拦截开销；新增按数据代际（epoch）自动失效的 `QueryCache`（LRU 64 条）与 `shallowEqualRecord`，合并分页重置逻辑消除切换筛选时的重复请求，热切页与切回筛选项零 IPC 同步命中；以单根节点 `<KeepAlive>` 持久化 5 个视图实例，设置/Agent 页按 `config.digest` 按需同步。
+- **格式与日期热路径**：以纯字符串千分位分组替换高频 `BigInt.toLocaleString`，复用 UTC 日期缓冲构建连续日期与 365 天热力网格（6 万次格式化由 602.5 ms 降至 9.6 ms，200 次热力图与序列构建由 97.8 ms 降至 33.8 ms）。
+- **零重排图表与热力图悬停**：移除 `PulseChart` 与 `StreamChart` 的 SVG `feGaussianBlur` 软件滤镜改用纯矢量光晕，移除 `.req-dot` 的 SVG `r` 属性动画；全部 5 套图表改用事件委托 + `v-memo` + 缓存容器边界与 `svgMeetClientX` 纯算术定位 + `transform` 位移准星与交点，消除悬停期 `getBoundingClientRect()` 强制重排与全图重绘，并懒缓存浮层与四轨读数；`HistoryHeatmap` 改为事件委托 + 步距缓存 + 直接 DOM 高亮，371 格扫过零 Vue 重渲染。
+- **布局隔离与合成层**：拆分 `ModelDistribution.vue` 隔离模型悬停更新边界；进度条占比改用 GPU `transform: scaleX()`；移除全局 `td:not(:has(button))` `:has()` 选择器与明细表格单元格慢过渡；`HistoryTable` 翻页复用已挂载 DOM 与 `ResizeObserver` 并在翻页及窗口拉伸时同步重置横滚阴影；`SelectFilter` 仅在展开时挂载全局监听并改用 `@pointerenter`；为卡片、浮层与分段滑块配置 CSS `contain` 与 `will-change`。
+- **验证与实测**：新增 `QueryCache`、浅比较与 `svgMeetClientX` 单元测试，通过前端类型检查、12 项 Node 测试、生产构建、离线 Chromium 全量桌面合成回归、签名脚本测试与 Go `vet`/`test`/`-race`。合成基准下 10 次热切页主线程总耗时 26.7 ms（平均 2.7 ms/次），脉冲图 60 步连续悬停脚本 2.6 ms、热力图 80 步连续悬停脚本 4.8 ms。未做 Windows 与 Intel Mac 实机运行。
