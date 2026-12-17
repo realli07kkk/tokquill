@@ -39,9 +39,14 @@ func TestProjectsMapping(t *testing.T) {
 	// DeepSeek Harness
 	writeText(t, filepath.Join(dshRoot, "s1", "session.v4.jsonl"), `{"type":"session","version":4,"id":"d1","cwd":"/tmp/work/dsh-app"}`+"\n")
 
-	// iCode
+	// iCode：验证 turn.started 的 workspace_revision 继承会话目录，且缺失目录字段时可从同会话元数据 JSON 补全。
 	writeText(t, filepath.Join(icodeRoot, "s1", "trajectory", "events.jsonl"),
-		`{"schema_version":1,"event_type":"session.started","payload":{"workspace_fingerprint":"fp1","workspace_path":"/tmp/work/icode-app"}}`+"\n")
+		`{"schema_version":1,"event_type":"session.started","payload":{"workspace_fingerprint":"fp1","workspace_path":"/tmp/work/icode-app"}}`+"\n"+
+			`{"schema_version":1,"event_type":"turn.started","payload":{"workspace_revision":"rev1"}}`+"\n")
+	writeText(t, filepath.Join(icodeRoot, "s2", "session.json"), `{"workspace_dir":"/tmp/work/icode-sibling"}`)
+	writeText(t, filepath.Join(icodeRoot, "s2", "trajectory", "events.jsonl"),
+		`{"schema_version":1,"event_type":"session.started","payload":{"workspace_fingerprint":"fp2"}}`+"\n"+
+			`{"schema_version":1,"event_type":"turn.started","payload":{"workspace_revision":"rev2"}}`+"\n")
 
 	// ZCode SQLite (带 WAL)
 	zdb, err := sql.Open("sqlite", filepath.Join(zcodeRoot, "db.sqlite"))
@@ -62,7 +67,7 @@ func TestProjectsMapping(t *testing.T) {
 	}
 	t.Cleanup(func() { zdb.Close() })
 
-	// Antigravity SQLite (field 18 为 file:// URI)
+	// Antigravity SQLite (1: field 18 直接为 file:// URI；2: field 18 为 UUID，目录在嵌套工作区子消息中)
 	agdb, err := sql.Open("sqlite", filepath.Join(agRoot, "00000000-0000-4000-8000-000000000001.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +82,25 @@ func TestProjectsMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	agdb.Close()
+
+	agdb2, err := sql.Open("sqlite", filepath.Join(agRoot, "00000000-0000-4000-8000-000000000002.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wsSub, blob2 []byte
+	wsSub = protowire.AppendTag(wsSub, 1, protowire.BytesType)
+	wsSub = protowire.AppendBytes(wsSub, []byte("file:///tmp/work/ag%20nested"))
+	blob2 = protowire.AppendTag(blob2, 9, protowire.BytesType)
+	blob2 = protowire.AppendBytes(blob2, wsSub)
+	blob2 = protowire.AppendTag(blob2, 18, protowire.BytesType)
+	blob2 = protowire.AppendBytes(blob2, []byte("ff52da06-cc2c-4f28-b227-111122223333"))
+	if _, err := agdb2.ExecContext(ctx, `CREATE TABLE trajectory_metadata_blob(data BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agdb2.ExecContext(ctx, `INSERT INTO trajectory_metadata_blob VALUES(?)`, blob2); err != nil {
+		t.Fatal(err)
+	}
+	agdb2.Close()
 
 	// 未授权/停用目录不会被读取
 	writeText(t, filepath.Join(disabledRoot, "x.jsonl"), `{"type":"user","cwd":"/tmp/work/should-not-appear"}`+"\n")
@@ -103,13 +127,17 @@ func TestProjectsMapping(t *testing.T) {
 	}
 	got := res.(map[string]string)
 	want := map[string]string{
-		core.Key("/tmp/work/codex-plain"):  "/tmp/work/codex-plain",
-		core.Key("/tmp/work/codex-zst"):    "/tmp/work/codex-zst",
-		core.Key("/tmp/work/claude-app"):   "/tmp/work/claude-app",
-		core.Key("/tmp/work/dsh-app"):      "/tmp/work/dsh-app",
-		core.Key("icode-workspace", "fp1"): "/tmp/work/icode-app",
-		core.Key("zcode-project", "zp1"):   "/tmp/work/zcode-app",
-		core.Key("antigravity-project", core.Hash([]byte("file:///tmp/work/ag%20app"))): "/tmp/work/ag app",
+		core.Key("/tmp/work/codex-plain"):                                                          "/tmp/work/codex-plain",
+		core.Key("/tmp/work/codex-zst"):                                                            "/tmp/work/codex-zst",
+		core.Key("/tmp/work/claude-app"):                                                           "/tmp/work/claude-app",
+		core.Key("/tmp/work/dsh-app"):                                                              "/tmp/work/dsh-app",
+		core.Key("icode-workspace", "fp1"):                                                         "/tmp/work/icode-app",
+		core.Key("icode-workspace", "rev1"):                                                        "/tmp/work/icode-app",
+		core.Key("icode-workspace", "fp2"):                                                         "/tmp/work/icode-sibling",
+		core.Key("icode-workspace", "rev2"):                                                        "/tmp/work/icode-sibling",
+		core.Key("zcode-project", "zp1"):                                                           "/tmp/work/zcode-app",
+		core.Key("antigravity-project", core.Hash([]byte("file:///tmp/work/ag%20app"))):            "/tmp/work/ag app",
+		core.Key("antigravity-project", core.Hash([]byte("ff52da06-cc2c-4f28-b227-111122223333"))): "/tmp/work/ag nested",
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -122,6 +150,35 @@ func TestProjectsMapping(t *testing.T) {
 	// 确认 projects 请求不会创建 usage.db
 	if _, err := os.Stat(filepath.Join(work, "usage.db")); !os.IsNotExist(err) {
 		t.Fatal("projects unexpectedly created usage.db")
+	}
+
+	// 开启桌面常驻缓存后，重复查询应命中缓存并在文件变更/删除时自动更新。
+	s.EnableCache()
+	defer s.Close()
+	if _, err := s.Do(ctx, Request{Op: "projects"}); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := s.Do(ctx, Request{Op: "projects"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.(map[string]string)[core.Key("/tmp/work/claude-app")] != "/tmp/work/claude-app" {
+		t.Fatal("cached projects lookup lost entry")
+	}
+	writeText(t, filepath.Join(claudeRoot, "proj", "s2.jsonl"), `{"type":"user","cwd":"/tmp/work/claude-new"}`+"\n")
+	if err := os.Remove(filepath.Join(claudeRoot, "proj", "s.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := s.Do(ctx, Request{Op: "projects"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got3 := res3.(map[string]string)
+	if got3[core.Key("/tmp/work/claude-new")] != "/tmp/work/claude-new" {
+		t.Fatal("projects cache missed newly added file")
+	}
+	if _, still := got3[core.Key("/tmp/work/claude-app")]; still {
+		t.Fatal("projects cache retained deleted file")
 	}
 }
 

@@ -8,22 +8,163 @@ import (
 	"github.com/realli07kkk/tokquill/internal/config"
 	"github.com/realli07kkk/tokquill/internal/core"
 	"github.com/realli07kkk/tokquill/internal/external"
+	"github.com/realli07kkk/tokquill/internal/ingest"
 	"github.com/realli07kkk/tokquill/internal/storage"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 const Version = "0.1.0-dev"
+
+type dbFileStamp struct {
+	valid    bool
+	dbSize   int64
+	dbModNs  int64
+	hasWAL   bool
+	walSize  int64
+	walModNs int64
+}
+
+type runtimeState struct {
+	dbMu       sync.RWMutex
+	readDB     *storage.DB
+	readDBInfo os.FileInfo
+
+	projMu      sync.Mutex
+	projEntries map[projCacheKey]projCacheEntry
+
+	scanMu      sync.Mutex
+	scanDBStamp dbFileStamp
+	scanCaches  map[[2]string]*ingest.StatCache
+}
+
+type onInsertKey struct{}
+
+// WithOnInsert 将扫描增量回调绑定到上下文，避免跨协程复制 Service 结构体。
+func WithOnInsert(ctx context.Context, fn func(int64)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, onInsertKey{}, fn)
+}
+
+func onInsertFrom(ctx context.Context, fallback func(int64)) func(int64) {
+	if fn, ok := ctx.Value(onInsertKey{}).(func(int64)); ok && fn != nil {
+		return fn
+	}
+	return fallback
+}
 
 type Service struct {
 	Config   config.Store
 	Registry agent.Registry
 	Now      func() time.Time
 	OnInsert func(int64)
+	rt       *runtimeState
 }
+
+// EnableCache 启用桌面常驻模式的只读连接池、项目路径增量缓存和扫描文件状态缓存。调用方退出前须调用 Close。
+func (s *Service) EnableCache() {
+	if s.rt == nil {
+		s.rt = &runtimeState{
+			projEntries: make(map[projCacheKey]projCacheEntry),
+			scanCaches:  make(map[[2]string]*ingest.StatCache),
+		}
+	}
+}
+
+// Close 释放常驻只读数据库连接并清空内存缓存。
+func (s *Service) Close() {
+	if s == nil || s.rt == nil {
+		return
+	}
+	s.rt.dbMu.Lock()
+	if s.rt.readDB != nil {
+		s.rt.readDB.Close()
+		s.rt.readDB = nil
+		s.rt.readDBInfo = nil
+	}
+	s.rt.dbMu.Unlock()
+	s.rt.projMu.Lock()
+	clear(s.rt.projEntries)
+	s.rt.projMu.Unlock()
+	s.rt.scanMu.Lock()
+	clear(s.rt.scanCaches)
+	s.rt.scanDBStamp = dbFileStamp{}
+	s.rt.scanMu.Unlock()
+}
+
+func (s *Service) openRead(ctx context.Context) (*storage.DB, func(), error) {
+	if s.rt == nil {
+		d, e := storage.Open(ctx, s.Config.Work, false)
+		if errors.Is(e, os.ErrNotExist) {
+			return nil, func() {}, nil
+		}
+		if e != nil {
+			return nil, func() {}, e
+		}
+		return d, d.Close, nil
+	}
+	path := filepath.Join(s.Config.Work, "usage.db")
+	st, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		s.rt.dbMu.Lock()
+		if s.rt.readDB != nil {
+			s.rt.readDB.Close()
+			s.rt.readDB = nil
+			s.rt.readDBInfo = nil
+		}
+		s.rt.dbMu.Unlock()
+		return nil, func() {}, nil
+	}
+	if err != nil {
+		return nil, func() {}, core.Storage
+	}
+	s.rt.dbMu.RLock()
+	if s.rt.readDB != nil && s.rt.readDBInfo != nil && os.SameFile(st, s.rt.readDBInfo) {
+		return s.rt.readDB, s.rt.dbMu.RUnlock, nil
+	}
+	s.rt.dbMu.RUnlock()
+
+	s.rt.dbMu.Lock()
+	if s.rt.readDB != nil && s.rt.readDBInfo != nil && os.SameFile(st, s.rt.readDBInfo) {
+		s.rt.dbMu.Unlock()
+		s.rt.dbMu.RLock()
+		if s.rt.readDB != nil {
+			return s.rt.readDB, s.rt.dbMu.RUnlock, nil
+		}
+		s.rt.dbMu.RUnlock()
+		return s.openRead(ctx)
+	}
+	if s.rt.readDB != nil {
+		s.rt.readDB.Close()
+		s.rt.readDB = nil
+		s.rt.readDBInfo = nil
+	}
+	d, e := storage.Open(ctx, s.Config.Work, false)
+	if e != nil {
+		s.rt.dbMu.Unlock()
+		if errors.Is(e, os.ErrNotExist) {
+			return nil, func() {}, nil
+		}
+		return nil, func() {}, e
+	}
+	s.rt.readDB = d
+	s.rt.readDBInfo = st
+	s.rt.dbMu.Unlock()
+
+	s.rt.dbMu.RLock()
+	if s.rt.readDB != d {
+		s.rt.dbMu.RUnlock()
+		return s.openRead(ctx)
+	}
+	return d, s.rt.dbMu.RUnlock, nil
+}
+
 type Request struct {
 	Op          string         `json:"operation"`
 	Filter      storage.Filter `json:"filter"`
@@ -67,6 +208,57 @@ func (s *Service) adapter(id string, t config.Trust) (agent.Adapter, error) {
 	}
 	return external.Installed(s.Config.Host, id, t.Installed[id])
 }
+
+func (s *Service) scanAdapter(id string, t config.Trust) (agent.Adapter, error) {
+	if a := s.Registry.Get(id).Adapter; a != nil {
+		return a, nil
+	}
+	return external.Prepared(s.Config.Host, id, t.Installed[id])
+}
+
+// coverage 仅读取配置、信任与 scan_status，避免概览查询触发全量 event_ids 墓碑统计。
+func (s *Service) coverage(ctx context.Context, d *storage.DB) (string, error) {
+	c, e := s.Config.Load()
+	if e != nil {
+		return "", e
+	}
+	t, e := s.Config.Trust()
+	if e != nil {
+		return "", e
+	}
+	scans, e := d.Scans(ctx)
+	if e != nil {
+		return "", e
+	}
+	last := make(map[[2]string]storage.Scan, len(scans))
+	for _, scan := range scans {
+		last[[2]string{scan.ID, scan.Root}] = scan
+	}
+	cov := "none"
+	for id, cfg := range c.Agents {
+		if !cfg.Enabled {
+			continue
+		}
+		if cov == "none" {
+			cov = "complete"
+		}
+		trusted := s.Registry.Get(id).Adapter != nil
+		if !trusted {
+			if fp := t.Installed[id]; fp != "" {
+				_, trusted = external.Metadata(s.Config.Host, id, fp)
+			}
+		}
+		if !trusted || !s.Config.Allowed(t, id, cfg) {
+			return "partial", nil
+		}
+		for _, r := range cfg.Roots {
+			if last[[2]string{id, r.ID}].Result != "success" {
+				return "partial", nil
+			}
+		}
+	}
+	return cov, nil
+}
 func (s *Service) status(ctx context.Context, d *storage.DB) (Status, error) {
 	st := Status{Version: Version, Protocol: 1, Coverage: "none", Agents: []Agent{}}
 	c, e := s.Config.Load()
@@ -101,10 +293,10 @@ func (s *Service) status(ctx context.Context, d *storage.DB) (Status, error) {
 	for id := range t.Installed {
 		ids[id] = true
 	}
-	last := map[string]storage.Scan{}
+	last := make(map[[2]string]storage.Scan, len(st.Scans))
 	for _, scan := range st.Scans {
 		ids[scan.ID] = true
-		last[scan.ID+scan.Root] = scan
+		last[[2]string{scan.ID, scan.Root}] = scan
 	}
 	for id := range ids {
 		cfg := c.Agents[id]
@@ -136,7 +328,7 @@ func (s *Service) status(ctx context.Context, d *storage.DB) (Status, error) {
 				}
 			}
 			for _, r := range cfg.Roots {
-				prev := last[id+r.ID]
+				prev := last[[2]string{id, r.ID}]
 				if prev.Result != "success" {
 					st.Coverage = "partial"
 					if a.Issue == "" {
@@ -223,13 +415,11 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	d, e := storage.Open(ctx, s.Config.Work, false)
-	if e != nil && !errors.Is(e, os.ErrNotExist) {
+	d, release, e := s.openRead(ctx)
+	if e != nil {
 		return nil, e
 	}
-	if d != nil {
-		defer d.Close()
-	}
+	defer release()
 	f := r.Filter
 	now := s.Now().UnixMilli()
 	if f.From == "" {
@@ -247,6 +437,15 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		}
 		return d.Recent(ctx, f, now)
 	}
+	if r.Op == "overview" {
+		cov, e := s.coverage(ctx, d)
+		if e != nil {
+			return nil, e
+		}
+		o, e := d.Overview(ctx, f)
+		o.Coverage = cov
+		return o, e
+	}
 	st, e := s.status(ctx, d)
 	if e != nil {
 		return nil, e
@@ -256,11 +455,7 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		return st, nil
 	case "agents":
 		return st.Agents, nil
-	case "plugins":
-		return slices.DeleteFunc(st.Agents, func(a Agent) bool { return a.Origin != "custom" }), nil
 	default:
-		o, e := d.Overview(ctx, f)
-		o.Coverage = st.Coverage
-		return o, e
+		return slices.DeleteFunc(st.Agents, func(a Agent) bool { return a.Origin != "custom" }), nil
 	}
 }

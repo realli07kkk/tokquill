@@ -5,8 +5,11 @@ import (
 	"errors"
 	"github.com/realli07kkk/tokquill/internal/agent"
 	"github.com/realli07kkk/tokquill/internal/core"
+	"github.com/realli07kkk/tokquill/internal/ingest"
 	"github.com/realli07kkk/tokquill/internal/platform"
 	"github.com/realli07kkk/tokquill/internal/storage"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +67,85 @@ func execute(ctx context.Context, a agent.Adapter, r core.Root, s *storage.Sessi
 	}
 	return err
 }
+func currentDBStamp(work string) dbFileStamp {
+	var s dbFileStamp
+	st, err := os.Lstat(filepath.Join(work, "usage.db"))
+	if err != nil {
+		return s
+	}
+	s.valid = true
+	s.dbSize = st.Size()
+	s.dbModNs = st.ModTime().UnixNano()
+	if wst, err := os.Lstat(filepath.Join(work, "usage.db-wal")); err == nil {
+		s.hasWAL = true
+		s.walSize = wst.Size()
+		s.walModNs = wst.ModTime().UnixNano()
+	}
+	return s
+}
+
+func (s *Service) scanStatCache(id, rootID string, replay bool, prevIssue string) *ingest.StatCache {
+	if s.rt == nil {
+		return nil
+	}
+	key := [2]string{id, rootID}
+	s.rt.scanMu.Lock()
+	defer s.rt.scanMu.Unlock()
+	if replay || prevIssue != "" {
+		delete(s.rt.scanCaches, key)
+		if replay {
+			return nil
+		}
+	}
+	c := s.rt.scanCaches[key]
+	if c == nil {
+		c = ingest.NewStatCache()
+		s.rt.scanCaches[key] = c
+	}
+	return c
+}
+
+type statTuple struct {
+	exists bool
+	size   int64
+	modNs  int64
+	mode   os.FileMode
+}
+
+func readStatTuple(path string) statTuple {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return statTuple{}
+	}
+	return statTuple{exists: true, size: st.Size(), modNs: st.ModTime().UnixNano(), mode: st.Mode()}
+}
+
+// cachedGuard 在单次扫描内按配置文件与目录元数据做轻量守卫，元数据未变时不重复解析 TOML/JSON 与 EvalSymlinks。
+func (s *Service) cachedGuard(id, fp string, root core.Root) func() error {
+	cfgPath := filepath.Join(s.Config.Work, "config.toml")
+	trustPath := filepath.Join(s.Config.Host, "trust.json")
+	var lastCfg, lastTrust, lastRoot statTuple
+	var checkedAt time.Time
+	valid := false
+	return func() error {
+		curCfg := readStatTuple(cfgPath)
+		curTrust := readStatTuple(trustPath)
+		curRoot := readStatTuple(root.Path)
+		now := time.Now()
+		if valid && curCfg == lastCfg && curTrust == lastTrust && curRoot == lastRoot && now.Sub(checkedAt) < 5*time.Second {
+			return nil
+		}
+		if err := s.Config.Check(id, fp, root); err != nil {
+			valid = false
+			return err
+		}
+		lastCfg, lastTrust, lastRoot = curCfg, curTrust, curRoot
+		checkedAt = now
+		valid = true
+		return nil
+	}
+}
+
 func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) {
 	if (r.Root != "" || r.Replay) && r.ID == "" {
 		return nil, core.Invalid
@@ -73,6 +155,20 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		return nil, e
 	}
 	defer l.Close()
+	if s.rt != nil {
+		// 外部进程（例如独立 CLI）改动过数据库时，主动失效内存中的文件状态缓存。
+		cur := currentDBStamp(s.Config.Work)
+		s.rt.scanMu.Lock()
+		if !s.rt.scanDBStamp.valid || cur != s.rt.scanDBStamp {
+			clear(s.rt.scanCaches)
+		}
+		s.rt.scanMu.Unlock()
+		defer func() {
+			s.rt.scanMu.Lock()
+			s.rt.scanDBStamp = currentDBStamp(s.Config.Work)
+			s.rt.scanMu.Unlock()
+		}()
+	}
 	begin := time.Now()
 	stage := "scan"
 	defer func() { rep, _ := data.(Report); record(s.Config.Work, begin, stage, retErr, rep) }()
@@ -113,6 +209,8 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 	}
 	rep := Report{Results: []Result{}}
 	var outcome error
+	var totalInserted int64
+	onInsert := onInsertFrom(ctx, s.OnInsert)
 	for _, job := range tasks {
 		if ctx.Err() != nil {
 			return rep, core.Code("CANCELLED")
@@ -120,11 +218,11 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		start := time.Now()
 		id, root := job.id, job.root
 		res := Result{ID: id, Root: root.ID, Result: "success"}
-		guard := func() error { return s.Config.Check(id, t.Installed[id], root) }
+		guard := s.cachedGuard(id, t.Installed[id], root)
 		err := guard()
 		var a agent.Adapter
 		if err == nil {
-			a, err = s.adapter(id, t)
+			a, err = s.scanAdapter(id, t)
 		}
 		var session *storage.Session
 		if err == nil {
@@ -136,9 +234,11 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 			}
 		}
 		if err == nil {
-			session.OnInsert = s.OnInsert
-			err = execute(ctx, a, root, session)
+			session.OnInsert = onInsert
+			scanCtx := ingest.WithStatCache(ctx, s.scanStatCache(id, root.ID, r.Replay, session.Issue))
+			err = execute(scanCtx, a, root, session)
 			res.Counts = session.Counts
+			totalInserted += session.Inserted
 			if err == nil && res.Issue != "" {
 				res.Result = "partial"
 				outcome = core.Partial
@@ -158,6 +258,9 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 				outcome = err
 			}
 		}
+		if session != nil && err == nil && res.Result == "success" {
+			_ = session.PruneStaleCheckpoints(ctx)
+		}
 		res.MS = time.Since(start).Milliseconds()
 		rep.Results = append(rep.Results, res)
 		if session != nil && session.Finish(res.Result, res.Issue) != nil {
@@ -171,9 +274,14 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		return rep, core.Code("CANCELLED")
 	}
 	stage = "cleanup"
-	rep.Cleanup, e = d.Archive(ctx, s.Now().UnixMilli())
+	rep.Cleanup, e = d.ArchiveIfNeeded(ctx, s.Now().UnixMilli())
 	if e != nil {
 		return rep, e
+	}
+	if totalInserted > 0 {
+		if wst, err := os.Stat(filepath.Join(s.Config.Work, "usage.db-wal")); err == nil && wst.Size() > 16<<20 {
+			d.Checkpoint(ctx)
+		}
 	}
 	stage = "scan"
 	return rep, outcome
