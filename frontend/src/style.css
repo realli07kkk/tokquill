@@ -30,7 +30,7 @@ body {
 .shell.mac.collapsed {
   grid-template-columns: 96px minmax(0, 1fr);
 }
-input, code, .selectable, td:not(:has(button)) {
+input, code, .selectable, td {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -60,8 +60,10 @@ button {
   justify-content: center;
   white-space: nowrap;
   flex: none;
-  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease,
-    filter 150ms ease, transform 100ms var(--ease-apple);
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease,
+    transform 90ms var(--ease-apple);
 }
 button:disabled {
   opacity: 0.48;
@@ -131,6 +133,7 @@ p, .muted, .blank, th {
   background: var(--primary);
   border-color: transparent;
   font-weight: 500;
+  transition: background-color 120ms ease, filter 120ms ease, transform 90ms var(--ease-apple);
 }
 .primary:enabled:hover {
   filter: brightness(1.07);
@@ -170,6 +173,7 @@ p, .muted, .blank, th {
   border: 1px solid var(--edge);
   border-radius: var(--card-radius);
   box-shadow: var(--shadow);
+  contain: layout style;
 }
 aside, main {
   display: flex;
@@ -183,6 +187,7 @@ main {
 aside {
   position: relative;
   background: var(--sidebar);
+  contain: style;
 }
 .mac aside {
   background: var(--sidebar-glass);
@@ -321,6 +326,7 @@ header {
   gap: 8px 12px;
   flex-wrap: wrap;
   flex: none;
+  contain: style;
 }
 .page-title {
   margin-right: auto;

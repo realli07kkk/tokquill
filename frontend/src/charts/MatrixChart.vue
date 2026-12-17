@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId } from 'vue'
 import { bigEvents, bigVal, normBig, shouldShowTick, smoothPath, type ChartSlot } from '../chart'
 import { number, tokensCompact, type Bucket } from '../data'
 
@@ -12,7 +12,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  inspect: [payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }]
+  inspect: [payload: { index: number; anchorX?: number; type: 'hover' | 'focus' }]
   leave: []
   blur: []
   move: [payload: { event: KeyboardEvent; index: number }]
@@ -102,9 +102,46 @@ const matrix = computed(() => {
   return { count, ridgePts, ridgeLine, ridgeArea, lanes, ticks }
 })
 
-function onInteract(event: Event, index: number, type: 'hover' | 'focus') {
-  const target = event.currentTarget as Element
-  emit('inspect', { index, rect: target.getBoundingClientRect(), type })
+const wrapEl = ref<HTMLElement>()
+let cellsRect: DOMRect | null = null
+const wrapResize = new ResizeObserver(() => {
+  cellsRect = null
+})
+onMounted(() => {
+  if (wrapEl.value) wrapResize.observe(wrapEl.value)
+})
+onActivated(() => {
+  cellsRect = null
+})
+onDeactivated(() => {
+  cellsRect = null
+})
+onUnmounted(() => wrapResize.disconnect())
+
+function refreshCellsRect() {
+  const firstTrack = wrapEl.value?.querySelector<HTMLElement>('.cells')
+  cellsRect = firstTrack?.getBoundingClientRect() ?? null
+}
+
+function anchorXFor(index: number): number | undefined {
+  const rect = cellsRect ?? wrapEl.value?.querySelector<HTMLElement>('.cells')?.getBoundingClientRect() ?? null
+  if (!rect) return undefined
+  cellsRect = rect
+  return rect.left + ((index + 0.5) / matrix.value.count) * rect.width
+}
+
+function onCellOver(event: MouseEvent) {
+  const target = event.target as Element | null
+  const raw = target?.getAttribute('data-i')
+  if (raw == null) return
+  const index = Number(raw)
+  if (index === props.activeIndex) return
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'hover' })
+}
+
+function onFocus(index: number) {
+  cellsRect = null
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'focus' })
 }
 
 function onKey(event: KeyboardEvent, index: number) {
@@ -114,10 +151,13 @@ function onKey(event: KeyboardEvent, index: number) {
 
 <template>
   <div
+    ref="wrapEl"
     class="matrix-wrap"
     :class="{ inspecting: activeIndex != null }"
     role="group"
     :aria-label="hourly ? '分时五维热力矩阵，左右方向键切换时段' : '每日五维热力矩阵，左右方向键切换日期'"
+    @mouseenter="refreshCellsRect"
+    @mouseover="onCellOver"
     @mouseleave="emit('leave')"
   >
     <!-- 顶部总量轮廓 -->
@@ -133,13 +173,18 @@ function onKey(event: KeyboardEvent, index: number) {
         <path v-if="matrix.ridgeArea" :d="matrix.ridgeArea" :fill="`url(#mx-ridge-${uid})`" />
         <path v-if="matrix.ridgeLine" :d="matrix.ridgeLine" fill="none" stroke="var(--focus)" stroke-width="1.8" />
         <circle
-          v-if="activeIndex != null && matrix.ridgePts[activeIndex]"
-          :cx="matrix.ridgePts[activeIndex][0]"
-          :cy="matrix.ridgePts[activeIndex][1]"
+          v-show="activeIndex != null && matrix.ridgePts[activeIndex]"
+          cx="0"
+          cy="0"
           r="3.5"
           fill="var(--focus)"
           stroke="var(--surface)"
           stroke-width="1.6"
+          :style="
+            activeIndex != null && matrix.ridgePts[activeIndex]
+              ? { transform: `translate(${matrix.ridgePts[activeIndex][0]}px, ${matrix.ridgePts[activeIndex][1]}px)` }
+              : undefined
+          "
         />
       </svg>
       <div class="lane-sum muted">合计</div>
@@ -154,7 +199,9 @@ function onKey(event: KeyboardEvent, index: number) {
         <div
           v-for="cell in lane.cells"
           :key="cell.key"
+          v-memo="[cell, activeIndex === cell.i, li === 0 && cell.i === tabStop]"
           class="cell"
+          :data-i="cell.i"
           :class="{
             peak: cell.isPeak,
             unknown: cell.unknown,
@@ -164,8 +211,7 @@ function onKey(event: KeyboardEvent, index: number) {
           :role="li === 0 ? 'img' : undefined"
           :aria-label="li === 0 ? cell.title : undefined"
           :tabindex="li === 0 ? (cell.i === tabStop ? 0 : -1) : undefined"
-          @mouseenter="onInteract($event, cell.i, 'hover')"
-          @focus="li === 0 && onInteract($event, cell.i, 'focus')"
+          @focus="li === 0 && onFocus(cell.i)"
           @blur="li === 0 && emit('blur')"
           @keydown="li === 0 && onKey($event, cell.i)"
         ></div>
@@ -195,6 +241,7 @@ function onKey(event: KeyboardEvent, index: number) {
   min-height: clamp(134px, calc(34vh - 96px), 280px);
   gap: 5px;
   padding-top: 2px;
+  contain: layout style;
 }
 .lane {
   display: grid;
@@ -236,7 +283,7 @@ function onKey(event: KeyboardEvent, index: number) {
   border-radius: 4px;
   background: var(--well);
   cursor: crosshair;
-  transition: transform 130ms var(--ease-apple), opacity 130ms ease;
+  transition: transform 90ms var(--ease-apple);
 }
 .cell.unknown {
   background: repeating-linear-gradient(135deg, var(--well) 0 3px, transparent 3px 6px);
@@ -280,7 +327,6 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .ticks span.active {
   color: var(--accent);
-  font-weight: 650;
 }
 @media (max-height: 740px) {
   .matrix-wrap { gap: 2px; min-height: 0; max-height: 132px; padding-top: 0; }

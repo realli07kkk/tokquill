@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, useId, watch } from 'vue'
 import { Check, ChevronDown } from '@lucide/vue'
 
 export type FilterOption = { value: string; label: string }
@@ -93,14 +93,19 @@ function keydown(event: KeyboardEvent) {
   }
   event.preventDefault()
 }
-onMounted(() => {
-  document.addEventListener('pointerdown', outside, true)
-  window.addEventListener('blur', close)
-})
-onUnmounted(() => {
+function detachGlobal() {
   document.removeEventListener('pointerdown', outside, true)
   window.removeEventListener('blur', close)
+}
+watch(open, (isOpen) => {
+  if (isOpen) {
+    document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('blur', close)
+  } else {
+    detachGlobal()
+  }
 })
+onUnmounted(detachGlobal)
 </script>
 
 <template>
@@ -130,7 +135,7 @@ onUnmounted(() => {
         role="option"
         :aria-selected="modelValue === item.value"
         :class="{ highlighted: index === i }"
-        @pointermove="highlighted = item.value"
+        @pointerenter="highlighted = item.value"
         @click="choose(item.value)"
       >
         {{ item.label }}
@@ -184,6 +189,7 @@ button svg {
   backdrop-filter: blur(16px);
   box-shadow: var(--float-shadow);
   transform-origin: top right;
+  contain: layout style;
   animation: show 180ms var(--ease-apple);
 }
 @keyframes show {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId } from 'vue'
 import {
   bigEvents,
   bigVal,
@@ -8,6 +8,7 @@ import {
   normBig,
   shouldShowTick,
   smoothPath,
+  svgMeetClientX,
   type ChartSlot,
 } from '../chart'
 import { tokensCompact, type Bucket } from '../data'
@@ -21,7 +22,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  inspect: [payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }]
+  inspect: [payload: { index: number; anchorX?: number; type: 'hover' | 'focus' }]
   leave: []
   blur: []
   move: [payload: { event: KeyboardEvent; index: number }]
@@ -180,9 +181,51 @@ const computedData = computed(() => {
   return { yTicks, layers, cumPts, cumPath, cumTotalText: cum > 0n ? tokensCompact(String(cum)) : '0', zones, rugW }
 })
 
-function onInteract(event: Event, index: number, type: 'hover' | 'focus') {
-  const target = event.currentTarget as Element
-  emit('inspect', { index, rect: target.getBoundingClientRect(), type })
+const activeZone = computed(() =>
+  props.activeIndex != null ? computedData.value.zones[props.activeIndex] : undefined,
+)
+
+const svgEl = ref<SVGSVGElement>()
+let svgRect: DOMRect | null = null
+const svgResize = new ResizeObserver(() => {
+  svgRect = null
+})
+onMounted(() => {
+  if (svgEl.value) svgResize.observe(svgEl.value)
+})
+onActivated(() => {
+  svgRect = null
+})
+onDeactivated(() => {
+  svgRect = null
+})
+onUnmounted(() => svgResize.disconnect())
+
+function refreshSvgRect() {
+  svgRect = svgEl.value?.getBoundingClientRect() ?? null
+}
+
+function anchorXFor(index: number): number | undefined {
+  const z = computedData.value.zones[index]
+  if (!z) return undefined
+  const rect = svgRect ?? svgEl.value?.getBoundingClientRect() ?? null
+  if (!rect) return undefined
+  svgRect = rect
+  return svgMeetClientX(rect, W, H, z.cx)
+}
+
+function onZoneOver(event: MouseEvent) {
+  const target = event.target as Element | null
+  const raw = target?.getAttribute('data-i')
+  if (raw == null) return
+  const index = Number(raw)
+  if (index === props.activeIndex) return
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'hover' })
+}
+
+function onFocus(index: number) {
+  svgRect = null
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'focus' })
 }
 
 function onKey(event: KeyboardEvent, index: number) {
@@ -209,8 +252,9 @@ function onKey(event: KeyboardEvent, index: number) {
       </div>
     </div>
 
-    <div class="stage" @mouseleave="emit('leave')">
+    <div class="stage" @mouseenter="refreshSvgRect" @mouseleave="emit('leave')">
       <svg
+        ref="svgEl"
         class="chart-svg"
         :viewBox="`0 0 ${W} ${H}`"
         preserveAspectRatio="xMidYMid meet"
@@ -230,13 +274,6 @@ function onKey(event: KeyboardEvent, index: number) {
             <stop offset="0%" stop-color="var(--write-bar)" stop-opacity="0.52" />
             <stop offset="100%" stop-color="var(--write-bar)" stop-opacity="0.05" />
           </linearGradient>
-          <filter :id="`st-glow-${uid}`" x="-10%" y="-20%" width="120%" height="140%">
-            <feGaussianBlur stdDeviation="2.5" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
         </defs>
 
         <!-- 水平网格 -->
@@ -252,12 +289,20 @@ function onKey(event: KeyboardEvent, index: number) {
           <template v-for="(layer, li) in computedData.layers" :key="li">
             <path v-if="layer.area" :d="layer.area" :fill="layer.fill" />
             <path
+              v-if="layer.line && li === 0"
+              :d="layer.line"
+              fill="none"
+              :stroke="layer.stroke"
+              stroke-width="6.5"
+              stroke-opacity="0.14"
+              stroke-linecap="round"
+            />
+            <path
               v-if="layer.line"
               :d="layer.line"
               fill="none"
               :stroke="layer.stroke"
               :stroke-width="li === 0 ? 2.2 : 1.7"
-              :filter="li === 0 ? `url(#st-glow-${uid})` : undefined"
             />
           </template>
         </g>
@@ -286,6 +331,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="z in computedData.zones"
             :key="'r-' + z.slot.key"
+            v-memo="[z.cx, z.rugOp, computedData.rugW]"
             :x="z.cx - computedData.rugW / 2"
             :y="rugY"
             :width="computedData.rugW"
@@ -302,6 +348,7 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="z in computedData.zones"
             v-show="z.showTick"
             :key="'x-' + z.slot.key"
+            v-memo="[z.cx, z.showTick, z.slot.label, activeIndex === z.i]"
             :x="z.cx"
             :y="H - 4"
             text-anchor="middle"
@@ -312,33 +359,41 @@ function onKey(event: KeyboardEvent, index: number) {
           </text>
         </g>
 
-        <!-- 垂直光束与交点 -->
-        <g v-if="activeIndex != null && computedData.zones[activeIndex]" aria-hidden="true">
+        <!-- 垂直光束与交点（纯 transform 位移，零 SVG 几何重排） -->
+        <g v-show="activeZone" aria-hidden="true">
           <line
-            :x1="computedData.zones[activeIndex].cx"
+            x1="0"
             :y1="padT"
-            :x2="computedData.zones[activeIndex].cx"
+            x2="0"
             :y2="rugY + rugH"
             class="beam"
+            :style="activeZone ? { transform: `translateX(${activeZone.cx}px)` } : undefined"
           />
           <circle
             v-for="(layer, li) in computedData.layers"
-            v-show="layer.pts[activeIndex]"
+            v-show="activeIndex != null && layer.pts[activeIndex]"
             :key="'pt-' + li"
-            :cx="layer.pts[activeIndex][0]"
-            :cy="layer.pts[activeIndex][1]"
+            cx="0"
+            cy="0"
             r="4"
             :fill="layer.stroke"
             class="focus-dot"
+            :style="
+              activeIndex != null && layer.pts[activeIndex]
+                ? { transform: `translate(${layer.pts[activeIndex][0]}px, ${layer.pts[activeIndex][1]}px)` }
+                : undefined
+            "
           />
         </g>
 
-        <!-- 交互与键盘热区 -->
-        <g>
+        <!-- 交互与键盘热区（事件委托） -->
+        <g @mouseover="onZoneOver">
           <rect
             v-for="z in computedData.zones"
             :key="'z-' + z.slot.key"
+            v-memo="[z.slot.key, z.slot.title, z.x, z.w, z.i === tabStop]"
             class="slot-zone"
+            :data-i="z.i"
             :x="z.x"
             :y="padT"
             :width="z.w"
@@ -346,8 +401,7 @@ function onKey(event: KeyboardEvent, index: number) {
             role="img"
             :aria-label="z.slot.title"
             :tabindex="z.i === tabStop ? 0 : -1"
-            @mouseenter="onInteract($event, z.i, 'hover')"
-            @focus="onInteract($event, z.i, 'focus')"
+            @focus="onFocus(z.i)"
             @blur="emit('blur')"
             @keydown="onKey($event, z.i)"
           />
@@ -430,7 +484,6 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .x-tick.active {
   fill: var(--accent);
-  font-weight: 650;
 }
 .cum-line {
   fill: none;

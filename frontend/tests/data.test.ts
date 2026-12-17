@@ -2,11 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   number, tokens, tokensCompact, time, project, ratio, flexWeight, day, series, hourlySeries, note, scale, windowRows, rowHeight, composition,
-  historyRecords, heatmapGrid, type Bucket, type Metric,
+  historyRecords, heatmapGrid, QueryCache, shallowEqualRecord, type Bucket, type Metric,
 } from '../src/data.ts'
 import {
   CHART_STYLES, DEFAULT_CHART_STYLE, normalizeChartStyle, buildChartSlots, normBig, niceCeilingBig,
-  cacheHitPercent, avgTokensPerEvent, log10Big, smoothPath, previewChartSample,
+  cacheHitPercent, avgTokensPerEvent, log10Big, smoothPath, svgMeetClientX, previewChartSample,
 } from '../src/chart.ts'
 test('整数精度和缺项', () => {
   assert.equal(number('9223372036854775807'), '9,223,372,036,854,775,807')
@@ -276,4 +276,38 @@ test('图表样式规范化、大整数归一化、缓存命中率、对数与�
   assert(sampleH.rows.length > 0 && sampleH.rows.every((r) => r.key?.startsWith(sampleH.start + ' ')))
   const sampleD = previewChartSample('day')
   assert.equal(sampleD.rows.length, 7)
+})
+
+test('查询 LRU 缓存、代际失效、浅比较与 SVG 坐标映射', () => {
+  assert.equal(number('-1234567'), '-1,234,567')
+  assert.equal(tokens('-12345'), '-1.23 万 token')
+  assert.equal(tokensCompact('-9999'), '-9,999')
+
+  const cache = new QueryCache(2)
+  assert.equal(cache.epoch, 0)
+  cache.set('a', 1)
+  cache.set('b', 2)
+  assert.equal(cache.get('a'), 1) // 刷新 a 的最近访问顺序
+  cache.set('c', 3) // 淘汰最久未用的 b
+  assert.equal(cache.get('b'), undefined)
+  assert.equal(cache.get('a'), 1)
+  assert.equal(cache.get('c'), 3)
+
+  const staleEpoch = cache.epoch
+  cache.invalidate()
+  assert.equal(cache.epoch, 1)
+  assert.equal(cache.get('a'), undefined)
+  cache.set('d', 4, staleEpoch) // 旧代际回包不得污染新代际缓存
+  assert.equal(cache.get('d'), undefined)
+  cache.set('d', 4, cache.epoch)
+  assert.equal(cache.get('d'), 4)
+
+  assert.equal(shallowEqualRecord({ a: '1', b: '2' }, { b: '2', a: '1' }), true)
+  assert.equal(shallowEqualRecord({ a: '1' }, { a: '2' }), false)
+  assert.equal(shallowEqualRecord({ a: '1' }, { a: '1', b: '2' }), false)
+
+  // 宽度冗余时 xMidYMid meet 居中缩放：height=200/viewH=200 => scale=1，offsetX=(800-680)/2=60
+  assert.equal(svgMeetClientX({ left: 100, width: 800, height: 200 }, 680, 200, 340), 500)
+  // 高度冗余时按宽度缩放：width=340/viewW=680 => scale=0.5，offsetX=0
+  assert.equal(svgMeetClientX({ left: 20, width: 340, height: 400 }, 680, 200, 100), 70)
 })

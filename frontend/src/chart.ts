@@ -204,6 +204,19 @@ function makeSampleBucket(
   }
 }
 
+// 将 preserveAspectRatio="xMidYMid meet" SVG 的逻辑 X 坐标直接换算为视口 X，避免悬停时逐项触发 getBoundingClientRect 重排。
+export function svgMeetClientX(
+  svgRect: { left: number; width: number; height: number },
+  viewW: number,
+  viewH: number,
+  svgX: number,
+): number {
+  if (viewW <= 0 || viewH <= 0) return svgRect.left
+  const scale = Math.min(svgRect.width / viewW, svgRect.height / viewH)
+  const offsetX = (svgRect.width - viewW * scale) / 2
+  return svgRect.left + offsetX + svgX * scale
+}
+
 // 供设置页样式选择器即时预览的确定性合成样本，不访问本地工作区或真实记录。
 export function previewChartSample(granularity: 'hour' | 'day'): {
   start: string

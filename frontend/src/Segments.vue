@@ -45,7 +45,8 @@ i {
   background: var(--raised);
   border-radius: var(--radius);
   box-shadow: var(--switch-shadow);
-  transition: transform 220ms var(--ease-apple);
+  transition: transform 200ms var(--ease-apple);
+  will-change: transform;
   pointer-events: none;
 }
 label {

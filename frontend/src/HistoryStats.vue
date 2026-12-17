@@ -52,13 +52,50 @@ const modelLabel = (key: string | null) => key ?? '未知模型'
 
 const metricKeys = ['input_total', 'output', 'total'] as const
 
+const recordView = computed(() => {
+  const r = records.value
+  const maxDayVal = value(r.maxDay ?? undefined)
+  const maxProjVal = value(r.maxProject ?? undefined)
+  const maxModelVal = value(r.maxModel ?? undefined)
+  const projPath = r.maxProject ? props.projectPaths[r.maxProject.key ?? ''] : ''
+  return {
+    maxDayKey: r.maxDay?.key ?? undefined,
+    maxDayTokens: r.maxDay ? tokens(maxDayVal) : '—',
+    maxDayTip: exactTip(maxDayVal),
+    maxDaySub: r.maxDay
+      ? `${tokens(maxDayVal)} · ${number(r.maxDay.event_count)} 次请求`
+      : '所选范围内暂无记录',
+    maxDayNote: r.maxDay ? note(r.maxDay) : '',
+    maxReqSub: r.maxDailyRequests
+      ? `单日最多请求 ${number(r.maxDailyRequests.event_count)} 次 · ${r.maxDailyRequests.key}`
+      : '所选范围内暂无记录',
+    hasMaxProject: Boolean(r.maxProject),
+    maxProjectKey: r.maxProject?.key ?? null,
+    maxProjectPath: projPath,
+    maxProjectParts: projPath ? pathParts(projPath) : [],
+    maxProjectTitle: r.maxProject ? project(r.maxProject.key, props.projectPaths) : undefined,
+    maxProjectLabel: r.maxProject ? project(r.maxProject.key, props.projectPaths) : '—',
+    maxProjectTip: exactTip(maxProjVal),
+    maxProjectSub: r.maxProject ? tokens(maxProjVal) + shareText(r.maxProject) : '所选范围内暂无记录',
+    maxProjectNote: r.maxProject ? note(r.maxProject) : '',
+    hasMaxModel: Boolean(r.maxModel),
+    maxModelKey: r.maxModel?.key ?? null,
+    maxModelTitle: r.maxModel?.key ?? undefined,
+    maxModelLabel: r.maxModel ? modelLabel(r.maxModel.key) : '—',
+    maxModelTip: exactTip(maxModelVal),
+    maxModelSub: r.maxModel ? tokens(maxModelVal) + shareText(r.maxModel) : '所选范围内暂无记录',
+    maxModelNote: r.maxModel ? note(r.maxModel) : '',
+  }
+})
+
 const modelRows = computed(() => {
   const summaryTotal = value(props.summary)
   return [...props.models]
     .sort((a, b) => {
       const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
       if (diff !== 0n) return diff > 0n ? 1 : -1
-      return Number(BigInt(b.event_count) - BigInt(a.event_count))
+      const evDiff = BigInt(b.event_count) - BigInt(a.event_count)
+      return evDiff === 0n ? 0 : evDiff > 0n ? 1 : -1
     })
     .map((b) => {
       const total = value(b)
@@ -74,7 +111,7 @@ const modelRows = computed(() => {
           tip: exactTip(value(b, m)),
           note: note(b, m),
         })),
-        shareWidth: pct + '%',
+        shareScale: pct / 100,
         shareLabel:
           total == null || summaryTotal == null || summaryTotal === '0' ? '—' : pct.toFixed(1) + '%',
       }
@@ -112,7 +149,7 @@ const dayRows = computed(() => {
           tip: exactTip(value(b, m)),
           note: note(b, m),
         })),
-        shareWidth: pct + '%',
+        shareScale: pct / 100,
         shareLabel: total == null || peak == null || peak === '0' ? '—' : pct.toFixed(0) + '%',
       }
     })
@@ -139,108 +176,77 @@ const visibleDays = computed(() =>
       <button
         type="button"
         class="card record"
-        :disabled="!records.maxDay?.key"
-        @click="records.maxDay?.key && emit('drillDay', records.maxDay.key)"
+        :disabled="!recordView.maxDayKey"
+        @click="recordView.maxDayKey && emit('drillDay', recordView.maxDayKey)"
       >
         <div class="record-head">
           <span><Calendar />哪一天花得最多</span>
-          <ChevronRight v-if="records.maxDay?.key" class="arrow" />
+          <ChevronRight v-if="recordView.maxDayKey" class="arrow" />
         </div>
-        <strong class="record-value selectable">{{ records.maxDay?.key ?? '—' }}</strong>
-        <div class="record-sub" :title="exactTip(value(records.maxDay ?? undefined))">
-          <template v-if="records.maxDay">
-            {{ tokens(value(records.maxDay)) }} · {{ number(records.maxDay.event_count) }} 次请求
-          </template>
-          <template v-else>所选范围内暂无记录</template>
-        </div>
-        <span v-if="records.maxDay && note(records.maxDay)" class="quality">
-          {{ note(records.maxDay) }}
-        </span>
+        <strong class="record-value selectable">{{ recordView.maxDayKey ?? '—' }}</strong>
+        <div class="record-sub" :title="recordView.maxDayTip">{{ recordView.maxDaySub }}</div>
+        <span v-if="recordView.maxDayNote" class="quality">{{ recordView.maxDayNote }}</span>
       </button>
 
       <button
         type="button"
         class="card record"
-        :disabled="!records.maxProject"
-        @click="records.maxProject && emit('drillProject', records.maxProject.key)"
+        :disabled="!recordView.hasMaxProject"
+        @click="recordView.hasMaxProject && emit('drillProject', recordView.maxProjectKey)"
       >
         <div class="record-head">
           <span><FolderKanban />哪个项目花得最多</span>
-          <ChevronRight v-if="records.maxProject" class="arrow" />
+          <ChevronRight v-if="recordView.hasMaxProject" class="arrow" />
         </div>
         <strong
           class="record-value selectable"
-          :class="{ 'record-path': records.maxProject && projectPaths[records.maxProject.key ?? ''] }"
-          :title="records.maxProject ? project(records.maxProject.key, projectPaths) : undefined"
+          :class="{ 'record-path': Boolean(recordView.maxProjectPath) }"
+          :title="recordView.maxProjectTitle"
         >
-          <template v-if="records.maxProject && projectPaths[records.maxProject.key ?? '']">
-            <template v-for="(part, i) in pathParts(projectPaths[records.maxProject.key!])" :key="i">{{ part }}<wbr /></template>
+          <template v-if="recordView.maxProjectPath">
+            <template v-for="(part, i) in recordView.maxProjectParts" :key="i">{{ part }}<wbr /></template>
           </template>
-          <template v-else>{{ records.maxProject ? project(records.maxProject.key, projectPaths) : '—' }}</template>
+          <template v-else>{{ recordView.maxProjectLabel }}</template>
         </strong>
-        <div class="record-sub" :title="exactTip(value(records.maxProject ?? undefined))">
-          <template v-if="records.maxProject">
-            {{ tokens(value(records.maxProject)) }}{{ shareText(records.maxProject) }}
-          </template>
-          <template v-else>所选范围内暂无记录</template>
-        </div>
-        <span v-if="records.maxProject && note(records.maxProject)" class="quality">
-          {{ note(records.maxProject) }}
-        </span>
+        <div class="record-sub" :title="recordView.maxProjectTip">{{ recordView.maxProjectSub }}</div>
+        <span v-if="recordView.maxProjectNote" class="quality">{{ recordView.maxProjectNote }}</span>
       </button>
 
       <button
         type="button"
         class="card record"
-        :disabled="!records.maxDay?.key"
-        @click="records.maxDay?.key && emit('drillDay', records.maxDay.key)"
+        :disabled="!recordView.maxDayKey"
+        @click="recordView.maxDayKey && emit('drillDay', recordView.maxDayKey)"
       >
         <div class="record-head">
           <span><Flame />单日最多</span>
-          <ChevronRight v-if="records.maxDay?.key" class="arrow" />
+          <ChevronRight v-if="recordView.maxDayKey" class="arrow" />
         </div>
-        <strong
-          class="record-value selectable"
-          :title="exactTip(value(records.maxDay ?? undefined))"
-        >
-          {{ records.maxDay ? tokens(value(records.maxDay)) : '—' }}
+        <strong class="record-value selectable" :title="recordView.maxDayTip">
+          {{ recordView.maxDayTokens }}
         </strong>
-        <div class="record-sub">
-          <template v-if="records.maxDailyRequests">
-            单日最多请求 {{ number(records.maxDailyRequests.event_count) }} 次 · {{ records.maxDailyRequests.key }}
-          </template>
-          <template v-else>所选范围内暂无记录</template>
-        </div>
-        <span v-if="records.maxDay && note(records.maxDay)" class="quality">
-          {{ note(records.maxDay) }}
-        </span>
+        <div class="record-sub">{{ recordView.maxReqSub }}</div>
+        <span v-if="recordView.maxDayNote" class="quality">{{ recordView.maxDayNote }}</span>
       </button>
 
       <button
         type="button"
         class="card record"
-        :disabled="!records.maxModel"
-        @click="records.maxModel && emit('drillModel', records.maxModel.key)"
+        :disabled="!recordView.hasMaxModel"
+        @click="recordView.hasMaxModel && emit('drillModel', recordView.maxModelKey)"
       >
         <div class="record-head">
           <span><Cpu />单模型最多</span>
-          <ChevronRight v-if="records.maxModel" class="arrow" />
+          <ChevronRight v-if="recordView.hasMaxModel" class="arrow" />
         </div>
         <strong
           class="record-value selectable truncate"
-          :title="records.maxModel?.key ?? undefined"
+          :title="recordView.maxModelTitle"
         >
-          {{ records.maxModel ? modelLabel(records.maxModel.key) : '—' }}
+          {{ recordView.maxModelLabel }}
         </strong>
-        <div class="record-sub" :title="exactTip(value(records.maxModel ?? undefined))">
-          <template v-if="records.maxModel">
-            {{ tokens(value(records.maxModel)) }}{{ shareText(records.maxModel) }}
-          </template>
-          <template v-else>所选范围内暂无记录</template>
-        </div>
-        <span v-if="records.maxModel && note(records.maxModel)" class="quality">
-          {{ note(records.maxModel) }}
-        </span>
+        <div class="record-sub" :title="recordView.maxModelTip">{{ recordView.maxModelSub }}</div>
+        <span v-if="recordView.maxModelNote" class="quality">{{ recordView.maxModelNote }}</span>
       </button>
     </section>
 
@@ -296,7 +302,7 @@ const visibleDays = computed(() =>
               </td>
               <td>
                 <div class="share">
-                  <span><i :style="{ width: row.shareWidth }"></i></span>
+                  <span><i :style="{ transform: `scaleX(${row.shareScale})` }"></i></span>
                   {{ row.shareLabel }}
                 </div>
               </td>
@@ -353,7 +359,7 @@ const visibleDays = computed(() =>
               </td>
               <td>
                 <div class="share">
-                  <span><i :style="{ width: row.shareWidth }"></i></span>
+                  <span><i :style="{ transform: `scaleX(${row.shareScale})` }"></i></span>
                   {{ row.shareLabel }}
                 </div>
               </td>
@@ -507,7 +513,6 @@ th {
 td {
   padding-block: 6px;
   color: var(--muted);
-  transition: background-color 150ms ease;
 }
 td:first-child, th:first-child {
   text-align: left;
@@ -565,7 +570,9 @@ td svg {
 }
 .share i {
   display: block;
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: linear-gradient(90deg, var(--input-bar), var(--focus));
   border-radius: inherit;
 }

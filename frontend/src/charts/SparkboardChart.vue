@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, useId, watch } from 'vue'
 import {
   avgTokensPerEvent,
   bigEvents,
@@ -21,7 +21,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  inspect: [payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }]
+  inspect: [payload: { index: number; anchorX?: number; type: 'hover' | 'focus' }]
   leave: []
   blur: []
   move: [payload: { event: KeyboardEvent; index: number }]
@@ -172,9 +172,27 @@ const model = computed(() => {
   }
 })
 
-const readout = computed(() => {
-  if (props.activeIndex == null || !props.slots[props.activeIndex]) return model.value.defaults
-  const s = props.slots[props.activeIndex]
+type Readout = {
+  totVal: string
+  totSub: string
+  outVal: string
+  outSub: string
+  hitVal: string
+  hitSub: string
+  reqVal: string
+  reqSub: string
+}
+
+// 懒缓存每个时槽的四轨读数，左右扫过四条轨道时零重复 BigInt 计算。
+const readoutCache = new Map<number, Readout>()
+watch(() => props.slots, () => readoutCache.clear())
+
+const readout = computed<Readout>(() => {
+  const idx = props.activeIndex
+  if (idx == null || !props.slots[idx]) return model.value.defaults
+  const hit = readoutCache.get(idx)
+  if (hit) return hit
+  const s = props.slots[idx]
   const t = bigVal(s.bucket, 'total')
   const it = bigVal(s.bucket, 'input_total')
   const o = bigVal(s.bucket, 'output')
@@ -182,7 +200,7 @@ const readout = computed(() => {
   const ev = bigEvents(s.bucket)
   const hr = cacheHitPercent(s.bucket)
   const avg = avgTokensPerEvent(s.bucket)
-  return {
+  const out: Readout = {
     totVal: t != null ? tokensCompact(String(t)) : '—',
     totSub: it != null ? `输入 ${tokensCompact(String(it))}` : s.bucket ? '未知' : '无事件',
     outVal: o != null ? tokensCompact(String(o)) : '—',
@@ -192,15 +210,29 @@ const readout = computed(() => {
     reqVal: number(String(ev)) + ' 次',
     reqSub: avg != null ? `均 ${tokensCompact(String(avg))}/次` : '—',
   }
+  readoutCache.set(idx, out)
+  return out
 })
 
 const cursorX = computed(() =>
   props.activeIndex != null && props.slots[props.activeIndex] ? model.value.xOf(props.activeIndex) : null,
 )
 
-function onInteract(event: Event, index: number, type: 'hover' | 'focus') {
-  const target = event.currentTarget as Element
-  emit('inspect', { index, rect: target.getBoundingClientRect(), type })
+const cursorStyle = computed(() =>
+  cursorX.value != null ? { transform: `translateX(${cursorX.value}px)` } : undefined,
+)
+
+function onZoneOver(event: MouseEvent) {
+  const target = event.target as Element | null
+  const raw = target?.getAttribute('data-i')
+  if (raw == null) return
+  const index = Number(raw)
+  if (index === props.activeIndex) return
+  emit('inspect', { index, type: 'hover' })
+}
+
+function onFocus(index: number) {
+  emit('inspect', { index, type: 'focus' })
 }
 
 function onKey(event: KeyboardEvent, index: number) {
@@ -222,7 +254,7 @@ function onKey(event: KeyboardEvent, index: number) {
       <span v-else class="muted">悬停或方向键扫描 4 条联动轨道</span>
     </div>
 
-    <div class="grid">
+    <div class="grid" @mouseover="onZoneOver">
       <!-- 轨道 1：总 Token -->
       <div class="panel">
         <div class="p-head">
@@ -237,17 +269,21 @@ function onKey(event: KeyboardEvent, index: number) {
             </linearGradient>
           </defs>
           <line :x1="padL" :y1="padT + pH" :x2="W - padR" :y2="padT + pH" class="base" />
-          <rect
-            v-for="b in model.totBars"
-            :key="b.i"
-            :x="b.x"
-            :y="b.y"
-            :width="b.w"
-            :height="b.h"
-            rx="2"
-            :fill="`url(#sp-blue-${uid})`"
-            :opacity="activeIndex == null || activeIndex === b.i ? 0.95 : 0.35"
-          />
+          <g :class="{ inspecting: activeIndex != null }">
+            <rect
+              v-for="b in model.totBars"
+              :key="b.i"
+              v-memo="[b, activeIndex === b.i]"
+              class="sp-bar"
+              :class="{ active: activeIndex === b.i }"
+              :x="b.x"
+              :y="b.y"
+              :width="b.w"
+              :height="b.h"
+              rx="2"
+              :fill="`url(#sp-blue-${uid})`"
+            />
+          </g>
           <text
             v-for="a in model.axisLabels"
             :key="'a1-' + a.i"
@@ -256,11 +292,13 @@ function onKey(event: KeyboardEvent, index: number) {
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
-          <line v-if="cursorX != null" :x1="cursorX" :y1="padT" :x2="cursorX" :y2="padT + pH" class="cursor" />
+          <line v-show="cursorX != null" x1="0" :y1="padT" x2="0" :y2="padT + pH" class="cursor" :style="cursorStyle" />
           <rect
             v-for="(s, i) in slots"
             :key="'z1-' + s.key"
+            v-memo="[s.key, s.title, i === tabStop, model.stepX]"
             class="zone"
+            :data-i="i"
             :x="padL + model.stepX * i"
             y="0"
             :width="model.stepX"
@@ -268,8 +306,7 @@ function onKey(event: KeyboardEvent, index: number) {
             role="img"
             :aria-label="s.title"
             :tabindex="i === tabStop ? 0 : -1"
-            @mouseenter="onInteract($event, i, 'hover')"
-            @focus="onInteract($event, i, 'focus')"
+            @focus="onFocus(i)"
             @blur="emit('blur')"
             @keydown="onKey($event, i)"
           />
@@ -300,16 +337,17 @@ function onKey(event: KeyboardEvent, index: number) {
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
-          <line v-if="cursorX != null" :x1="cursorX" :y1="padT" :x2="cursorX" :y2="padT + pH" class="cursor" />
+          <line v-show="cursorX != null" x1="0" :y1="padT" x2="0" :y2="padT + pH" class="cursor" :style="cursorStyle" />
           <rect
             v-for="(s, i) in slots"
             :key="'z2-' + s.key"
+            v-memo="[s.key, model.stepX]"
             class="zone"
+            :data-i="i"
             :x="padL + model.stepX * i"
             y="0"
             :width="model.stepX"
             :height="H"
-            @mouseenter="onInteract($event, i, 'hover')"
           />
         </svg>
       </div>
@@ -349,16 +387,17 @@ function onKey(event: KeyboardEvent, index: number) {
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
-          <line v-if="cursorX != null" :x1="cursorX" :y1="padT" :x2="cursorX" :y2="padT + pH" class="cursor" />
+          <line v-show="cursorX != null" x1="0" :y1="padT" x2="0" :y2="padT + pH" class="cursor" :style="cursorStyle" />
           <rect
             v-for="(s, i) in slots"
             :key="'z3-' + s.key"
+            v-memo="[s.key, model.stepX]"
             class="zone"
+            :data-i="i"
             :x="padL + model.stepX * i"
             y="0"
             :width="model.stepX"
             :height="H"
-            @mouseenter="onInteract($event, i, 'hover')"
           />
         </svg>
       </div>
@@ -371,17 +410,20 @@ function onKey(event: KeyboardEvent, index: number) {
         </div>
         <svg class="mini-svg" :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="xMidYMid meet">
           <line :x1="padL" :y1="padT + pH" :x2="W - padR" :y2="padT + pH" class="base" />
-          <rect
-            v-for="b in model.evBars"
-            :key="b.i"
-            :x="b.x"
-            :y="b.y"
-            :width="b.w"
-            :height="b.h"
-            rx="1.8"
-            class="ev-bar"
-            :opacity="activeIndex == null || activeIndex === b.i ? 0.9 : 0.35"
-          />
+          <g :class="{ inspecting: activeIndex != null }">
+            <rect
+              v-for="b in model.evBars"
+              :key="b.i"
+              v-memo="[b, activeIndex === b.i]"
+              :x="b.x"
+              :y="b.y"
+              :width="b.w"
+              :height="b.h"
+              rx="1.8"
+              class="ev-bar sp-bar"
+              :class="{ active: activeIndex === b.i }"
+            />
+          </g>
           <path v-if="model.avgLine" :d="model.avgLine" fill="none" stroke="#e08b20" stroke-width="1.8" />
           <text
             v-for="a in model.axisLabels"
@@ -391,16 +433,17 @@ function onKey(event: KeyboardEvent, index: number) {
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
-          <line v-if="cursorX != null" :x1="cursorX" :y1="padT" :x2="cursorX" :y2="padT + pH" class="cursor" />
+          <line v-show="cursorX != null" x1="0" :y1="padT" x2="0" :y2="padT + pH" class="cursor" :style="cursorStyle" />
           <rect
             v-for="(s, i) in slots"
             :key="'z4-' + s.key"
+            v-memo="[s.key, model.stepX]"
             class="zone"
+            :data-i="i"
             :x="padL + model.stepX * i"
             y="0"
             :width="model.stepX"
             :height="H"
-            @mouseenter="onInteract($event, i, 'hover')"
           />
         </svg>
       </div>
@@ -421,6 +464,7 @@ function onKey(event: KeyboardEvent, index: number) {
   align-items: center;
   height: 20px;
   font-size: 0.6875rem;
+  contain: layout style;
 }
 .focus-badge {
   background: var(--selection);
@@ -444,6 +488,7 @@ function onKey(event: KeyboardEvent, index: number) {
   border-radius: 10px;
   padding: 6px 8px 4px;
   min-width: 0;
+  contain: layout style;
 }
 .p-head {
   display: flex;
@@ -502,8 +547,15 @@ function onKey(event: KeyboardEvent, index: number) {
   stroke-dasharray: 3 3;
   stroke-opacity: 0.55;
 }
+.sp-bar {
+  opacity: 0.95;
+}
 .ev-bar {
   fill: var(--quiet);
+  opacity: 0.9;
+}
+.inspecting .sp-bar:not(.active) {
+  opacity: 0.35;
 }
 .ax {
   fill: var(--tertiary);

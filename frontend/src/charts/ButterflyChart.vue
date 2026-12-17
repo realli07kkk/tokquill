@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
-import { bigEvents, bigVal, niceCeilingBig, normBig, shouldShowTick, type ChartSlot } from '../chart'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId } from 'vue'
+import { bigEvents, bigVal, niceCeilingBig, normBig, shouldShowTick, svgMeetClientX, type ChartSlot } from '../chart'
 import { tokensCompact, type Bucket } from '../data'
 
 const props = defineProps<{
@@ -12,7 +12,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  inspect: [payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }]
+  inspect: [payload: { index: number; anchorX?: number; type: 'hover' | 'focus' }]
   leave: []
   blur: []
   move: [payload: { event: KeyboardEvent; index: number }]
@@ -61,12 +61,22 @@ const summary = computed(() => {
       ? (Number((sumOut * 10000n) / sumIn) / 100).toFixed(2) + '%'
       : '—'
 
+  const ceilIn = niceCeilingBig(maxIn > 0n ? maxIn : 4n)
+  const ceilOut = niceCeilingBig(maxOut > 0n ? maxOut : 4n)
   return {
     sumInText: hasIn ? tokensCompact(String(sumIn)) : '—',
     sumOutText: hasOut ? tokensCompact(String(sumOut)) : '—',
     ratioPct,
-    ceilIn: niceCeilingBig(maxIn > 0n ? maxIn : 4n),
-    ceilOut: niceCeilingBig(maxOut > 0n ? maxOut : 4n),
+    ceilIn,
+    ceilOut,
+    inTicks: [
+      { key: 'in-0.5', y: midY - 10 - topH * 0.5, label: tokensCompact(String(ceilIn / 2n)) },
+      { key: 'in-1', y: midY - 10 - topH, label: tokensCompact(String(ceilIn)) },
+    ],
+    outTicks: [
+      { key: 'out-0.5', y: midY + 14 + botH * 0.5, label: tokensCompact(String(ceilOut / 2n)) },
+      { key: 'out-1', y: midY + 14 + botH, label: tokensCompact(String(ceilOut)) },
+    ],
     maxEvents: maxEvents > 0n ? maxEvents : 1n,
   }
 })
@@ -138,9 +148,51 @@ const layout = computed(() => {
   return { stepX, items }
 })
 
-function onInteract(event: Event, index: number, type: 'hover' | 'focus') {
-  const target = event.currentTarget as Element
-  emit('inspect', { index, rect: target.getBoundingClientRect(), type })
+const activeItem = computed(() =>
+  props.activeIndex != null ? layout.value.items[props.activeIndex] : undefined,
+)
+
+const svgEl = ref<SVGSVGElement>()
+let svgRect: DOMRect | null = null
+const svgResize = new ResizeObserver(() => {
+  svgRect = null
+})
+onMounted(() => {
+  if (svgEl.value) svgResize.observe(svgEl.value)
+})
+onActivated(() => {
+  svgRect = null
+})
+onDeactivated(() => {
+  svgRect = null
+})
+onUnmounted(() => svgResize.disconnect())
+
+function refreshSvgRect() {
+  svgRect = svgEl.value?.getBoundingClientRect() ?? null
+}
+
+function anchorXFor(index: number): number | undefined {
+  const item = layout.value.items[index]
+  if (!item) return undefined
+  const rect = svgRect ?? svgEl.value?.getBoundingClientRect() ?? null
+  if (!rect) return undefined
+  svgRect = rect
+  return svgMeetClientX(rect, W, H, item.cx)
+}
+
+function onZoneOver(event: MouseEvent) {
+  const target = event.target as Element | null
+  const raw = target?.getAttribute('data-i')
+  if (raw == null) return
+  const index = Number(raw)
+  if (index === props.activeIndex) return
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'hover' })
+}
+
+function onFocus(index: number) {
+  svgRect = null
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'focus' })
 }
 
 function onKey(event: KeyboardEvent, index: number) {
@@ -155,8 +207,9 @@ function onKey(event: KeyboardEvent, index: number) {
       <span class="ratio-pill">产出比 {{ summary.ratioPct }} · 下轴独立放大</span>
       <span>▼ 输出 <b class="out-num">{{ summary.sumOutText }}</b></span>
     </div>
-    <div class="stage" @mouseleave="emit('leave')">
+    <div class="stage" @mouseenter="refreshSvgRect" @mouseleave="emit('leave')">
       <svg
+        ref="svgEl"
         class="chart-svg"
         :viewBox="`0 0 ${W} ${H}`"
         preserveAspectRatio="xMidYMid meet"
@@ -176,34 +229,32 @@ function onKey(event: KeyboardEvent, index: number) {
 
         <!-- 上下对称网格 -->
         <g aria-hidden="true">
-          <template v-for="g in [0.5, 1]" :key="'in-' + g">
-            <line :x1="padL" :y1="midY - 10 - topH * g" :x2="W - padR" :y2="midY - 10 - topH * g" class="grid-line" />
-            <text :x="padL - 7" :y="midY - 10 - topH * g + 3.5" text-anchor="end" class="axis-in">
-              {{ tokensCompact(String(g === 1 ? summary.ceilIn : summary.ceilIn / 2n)) }}
-            </text>
+          <template v-for="t in summary.inTicks" :key="t.key">
+            <line :x1="padL" :y1="t.y" :x2="W - padR" :y2="t.y" class="grid-line" />
+            <text :x="padL - 7" :y="t.y + 3.5" text-anchor="end" class="axis-in">{{ t.label }}</text>
           </template>
-          <template v-for="g in [0.5, 1]" :key="'out-' + g">
-            <line :x1="padL" :y1="midY + 14 + botH * g" :x2="W - padR" :y2="midY + 14 + botH * g" class="grid-line" />
-            <text :x="padL - 7" :y="midY + 14 + botH * g + 3.5" text-anchor="end" class="axis-out">
-              {{ tokensCompact(String(g === 1 ? summary.ceilOut : summary.ceilOut / 2n)) }}
-            </text>
+          <template v-for="t in summary.outTicks" :key="t.key">
+            <line :x1="padL" :y1="t.y" :x2="W - padR" :y2="t.y" class="grid-line" />
+            <text :x="padL - 7" :y="t.y + 3.5" text-anchor="end" class="axis-out">{{ t.label }}</text>
           </template>
           <rect :x="padL" :y="midY - 8" :width="plotW" height="20" rx="5" class="mid-track" />
         </g>
 
         <line
-          v-if="activeIndex != null && layout.items[activeIndex]"
-          :x1="layout.items[activeIndex].cx"
+          v-show="activeItem"
+          x1="0"
           :y1="padT"
-          :x2="layout.items[activeIndex].cx"
+          x2="0"
           :y2="H - padB"
           class="guide-line"
+          :style="activeItem ? { transform: `translateX(${activeItem.cx}px)` } : undefined"
         />
 
         <g :class="{ inspecting: activeIndex != null }">
           <g
             v-for="item in layout.items"
             :key="item.slot.key"
+            v-memo="[item, activeIndex === item.i]"
             class="col"
             :class="{ selected: activeIndex === item.i }"
           >
@@ -278,11 +329,13 @@ function onKey(event: KeyboardEvent, index: number) {
           </g>
         </g>
 
-        <g>
+        <g @mouseover="onZoneOver">
           <rect
             v-for="item in layout.items"
             :key="'z-' + item.slot.key"
+            v-memo="[item.slot.key, item.slot.title, item.i === tabStop, layout.stepX]"
             class="slot-zone"
+            :data-i="item.i"
             :x="padL + layout.stepX * item.i"
             :y="padT"
             :width="layout.stepX"
@@ -290,8 +343,7 @@ function onKey(event: KeyboardEvent, index: number) {
             role="img"
             :aria-label="item.slot.title"
             :tabindex="item.i === tabStop ? 0 : -1"
-            @mouseenter="onInteract($event, item.i, 'hover')"
-            @focus="onInteract($event, item.i, 'focus')"
+            @focus="onFocus(item.i)"
             @blur="emit('blur')"
             @keydown="onKey($event, item.i)"
           />
@@ -371,7 +423,6 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .mid-tick.active {
   fill: var(--accent);
-  font-weight: 700;
 }
 .guide-line {
   stroke: var(--accent);
@@ -380,7 +431,7 @@ function onKey(event: KeyboardEvent, index: number) {
   stroke-opacity: 0.55;
 }
 .col {
-  transition: opacity 150ms ease;
+  transition: opacity 90ms ease;
 }
 .inspecting .col:not(.selected) {
   opacity: 0.32;

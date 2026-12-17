@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, shallowRef, onActivated, onDeactivated, onMounted, computed, watch } from 'vue'
 import {
   Activity, Blocks, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle, RefreshCw, ShieldCheck,
   SlidersHorizontal, Trash2, X,
@@ -52,10 +52,10 @@ const activeChartDesc = computed(
 )
 const previewGranularity = ref<'hour' | 'day'>('hour')
 const previewData = computed(() => previewChartSample(previewGranularity.value))
-const settings = ref<Settings>(),
+const settings = shallowRef<Settings>(),
   dialog = ref<HTMLDialogElement>(),
-  plugin = ref<Plugin>(),
-  selected = ref<Agent>(),
+  plugin = shallowRef<Plugin>(),
+  selected = shallowRef<Agent>(),
   paths = ref<string[]>([])
 const shared = ref(false)
 const directoryError = ref('')
@@ -127,11 +127,42 @@ const confirmLabels: Record<string, string> = {
   revoke: '撤销信任',
   rescan: '重建进度',
 }
-const latest = (a: Agent) =>
-  Math.max(
-    0,
-    ...props.status.scans.filter((r) => r.agent_id === a.agent_id).map((r) => Number(r.last_success_ms)),
-  )
+const scansByAgent = computed(() => {
+  const map = new Map<string, Status['scans']>()
+  for (const r of props.status.scans) {
+    let list = map.get(r.agent_id)
+    if (!list) {
+      list = []
+      map.set(r.agent_id, list)
+    }
+    list.push(r)
+  }
+  return map
+})
+const latestTextByAgent = computed(() => {
+  const map = new Map<string, string>()
+  for (const [id, list] of scansByAgent.value) {
+    let peak = 0
+    for (const r of list) {
+      const ms = Number(r.last_success_ms)
+      if (ms > peak) peak = ms
+    }
+    if (peak > 0) map.set(id, time(String(peak)))
+  }
+  return map
+})
+const dirsByAgent = computed(() => {
+  const map = new Map<string, { raw: string; parts: string[] }[]>()
+  if (!settings.value) return map
+  for (const a of props.status.agents) {
+    const dirs = directories(a)
+    map.set(
+      a.agent_id,
+      dirs.map((raw) => ({ raw, parts: pathParts(raw) })),
+    )
+  }
+  return map
+})
 async function load() {
   try {
     settings.value = await props.api.call('settings')
@@ -141,6 +172,14 @@ async function load() {
   }
 }
 onMounted(() => { void load() })
+onActivated(() => {
+  if (!settings.value || settings.value.config.digest !== props.status.digest) {
+    void load()
+  }
+})
+onDeactivated(() => {
+  if (dialog.value?.open) dialog.value.close()
+})
 async function choose(index = paths.value.length) {
   try {
     const p = await props.api.pick()
@@ -247,7 +286,8 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
 </script>
 
 <template>
-  <div v-if="!props.settings" class="manage">
+  <div class="manage-page">
+    <div v-if="!props.settings" class="manage">
     <section v-for="section in sections" :key="section.kind" class="card">
       <div class="group-head">
         <h2 v-if="section.kind === 'builtin'"><Blocks />内置 Agent</h2>
@@ -277,13 +317,13 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             <span v-else-if="settings?.default_dirs[a.agent_id]" class="muted small">默认目录</span>
           </div>
           <template v-if="settings">
-            <code class="root" v-for="dir in directories(a)" :key="dir">
-              <template v-for="(part, i) in pathParts(dir)" :key="i">{{ part }}<wbr /></template>
+            <code class="root" v-for="dir in dirsByAgent.get(a.agent_id)" :key="dir.raw">
+              <template v-for="(part, i) in dir.parts" :key="i">{{ part }}<wbr /></template>
             </code>
-            <p v-if="a.trusted && !directories(a).length">默认目录不可用，请手动选择。</p>
+            <p v-if="a.trusted && !(dirsByAgent.get(a.agent_id)?.length)">默认目录不可用，请手动选择。</p>
           </template>
           <p v-if="a.issue" class="issue selectable" :title="a.issue">{{ issueText(a) }}</p>
-          <p v-else-if="latest(a)">上次成功 {{ time(String(latest(a))) }}</p>
+          <p v-else-if="latestTextByAgent.get(a.agent_id)">上次成功 {{ latestTextByAgent.get(a.agent_id) }}</p>
         </div>
         <div class="actions">
           <button
@@ -300,7 +340,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             <FolderOpen />{{ a.enabled ? '管理目录' : '修改路径' }}
           </button>
           <button
-            v-if="a.trusted && (!a.enabled || !a.authorized) && directories(a).length"
+            v-if="a.trusted && (!a.enabled || !a.authorized) && (dirsByAgent.get(a.agent_id)?.length)"
             class="primary"
             :disabled="saving || busy"
             :title="'授权所示目录并开始采集 ' + a.name"
@@ -440,7 +480,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         </div>
         <div class="details grow">
           <p
-            v-for="(s, i) in status.scans.filter((r) => r.agent_id === a.agent_id)"
+            v-for="(s, i) in (scansByAgent.get(a.agent_id) ?? [])"
             :key="i"
             class="selectable"
           >
@@ -523,6 +563,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       </button>
     </footer>
   </dialog>
+  </div>
 </template>
 
 <style scoped>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   note,
   number,
@@ -45,74 +45,205 @@ const cellLabels = computed(() => {
   return map
 })
 
+type HoveredDetail =
+  | { date: string; hasBucket: false }
+  | {
+      date: string
+      hasBucket: true
+      events: string
+      inputTotal: string
+      output: string
+      total: string
+      note: string
+    }
+
 const heatCard = ref<HTMLElement>()
 const heatScroll = ref<HTMLElement>()
-const hovered = ref<HeatmapCell>()
+const weeksEl = ref<HTMLElement>()
+const hovered = shallowRef<HeatmapCell>()
 const tipLeft = ref(12)
 const tipTop = ref(10)
 const alignLeft = ref(false)
 const tipBelow = ref(false)
-let cardRect: DOMRect | null = null
+const tipTracking = ref(false)
 
-const hoveredDetail = computed(() => {
+let activeEl: HTMLElement | null = null
+let needScrollEnd = false
+type GridMetrics = {
+  cardLeft: number
+  cardTop: number
+  cardWidth: number
+  originLeft: number
+  originTop: number
+  colStep: number
+  rowStep: number
+  cellW: number
+  cellH: number
+}
+let metrics: GridMetrics | null = null
+
+const detailCache = new Map<string, HoveredDetail>()
+watch(
+  () => props.grid,
+  () => {
+    detailCache.clear()
+    metrics = null
+    clearTip()
+    needScrollEnd = true
+  },
+)
+
+const hoveredDetail = computed<HoveredDetail | undefined>(() => {
   const cell = hovered.value
   if (!cell) return undefined
-  if (!cell.bucket) return { date: cell.date, hasBucket: false as const }
-  return {
-    date: cell.date,
-    hasBucket: true as const,
-    events: number(cell.bucket.event_count),
-    inputTotal: tokens(value(cell.bucket, 'input_total')),
-    output: tokens(value(cell.bucket, 'output')),
-    total: tokens(value(cell.bucket)),
-    note: note(cell.bucket),
-  }
+  const hit = detailCache.get(cell.date)
+  if (hit) return hit
+  const out: HoveredDetail = !cell.bucket
+    ? { date: cell.date, hasBucket: false }
+    : {
+        date: cell.date,
+        hasBucket: true,
+        events: number(cell.bucket.event_count),
+        inputTotal: tokens(value(cell.bucket, 'input_total')),
+        output: tokens(value(cell.bucket, 'output')),
+        total: tokens(value(cell.bucket)),
+        note: note(cell.bucket),
+      }
+  detailCache.set(cell.date, out)
+  return out
 })
 
 watch(
   [heatScroll, () => props.grid],
   ([el]) => {
-    if (el) el.scrollLeft = el.scrollWidth
+    if (el) {
+      el.scrollLeft = el.scrollWidth
+      needScrollEnd = false
+      metrics = null
+    }
   },
   { flush: 'post' },
 )
 
-function updateCardRect() {
-  cardRect = heatCard.value?.getBoundingClientRect() ?? null
+// 进入网格时一次性测量单元格步距，后续 370+ 格悬停全部纯算术定位，零强制重排。
+function measureGrid(): GridMetrics | null {
+  const card = heatCard.value
+  const weeks = weeksEl.value
+  if (!card || !weeks) return null
+  const firstWeek = weeks.firstElementChild
+  const c00 = firstWeek?.firstElementChild as HTMLElement | null
+  if (!c00) return null
+  const cardRect = card.getBoundingClientRect()
+  const r00 = c00.getBoundingClientRect()
+  const c10 = firstWeek?.nextElementSibling?.firstElementChild as HTMLElement | null
+  const c01 = firstWeek?.children[1] as HTMLElement | null
+  const colStep = c10 ? c10.getBoundingClientRect().left - r00.left : r00.width
+  const rowStep = c01 ? c01.getBoundingClientRect().top - r00.top : r00.height
+  metrics = {
+    cardLeft: cardRect.left,
+    cardTop: cardRect.top,
+    cardWidth: cardRect.width,
+    originLeft: r00.left - cardRect.left,
+    originTop: r00.top - cardRect.top,
+    colStep,
+    rowStep,
+    cellW: r00.width,
+    cellH: r00.height,
+  }
+  return metrics
 }
 
-function inspectCell(event: Event, cell: HeatmapCell) {
+function setActiveEl(next: HTMLElement | null) {
+  if (activeEl === next) return
+  activeEl?.classList.remove('active')
+  activeEl = next
+  activeEl?.classList.add('active')
+}
+
+function inspectCoords(el: HTMLElement, w: number, d: number, cell: HeatmapCell, forceMeasure = false) {
   if (cell.outOfRange) return
-  const target = event.currentTarget as HTMLElement
-  const bounds = cardRect ?? heatCard.value!.getBoundingClientRect()
-  cardRect = bounds
-  const rect = target.getBoundingClientRect()
-  const anchorX = rect.left + rect.width / 2 - bounds.left
-  const below = rect.top - bounds.top < 116
-  const leftSide = anchorX > bounds.width / 2
-  const tipWidth = Math.min(256, Math.max(0, bounds.width - 24))
+  if (forceMeasure) metrics = null
+  const m = metrics ?? measureGrid()
+  if (!m) return
+  const cellLeft = m.originLeft + w * m.colStep
+  const cellTop = m.originTop + d * m.rowStep
+  const anchorX = cellLeft + m.cellW / 2
+  const below = cellTop < 116
+  const leftSide = anchorX > m.cardWidth / 2
+  const tipWidth = Math.min(256, Math.max(0, m.cardWidth - 24))
   const rawX = leftSide ? anchorX - tipWidth - 14 : anchorX + 14
-  const maxX = Math.max(12, bounds.width - tipWidth - 12)
+  const maxX = Math.max(12, m.cardWidth - tipWidth - 12)
+  const wasOpen = hovered.value != null
+  tipTracking.value = wasOpen && hovered.value?.date !== cell.date
   tipLeft.value = Math.min(maxX, Math.max(12, rawX))
   tipBelow.value = below
-  tipTop.value = below ? rect.bottom - bounds.top + 10 : Math.max(10, rect.top - bounds.top - 10)
+  tipTop.value = below ? cellTop + m.cellH + 10 : Math.max(10, cellTop - 10)
   alignLeft.value = leftSide
+  setActiveEl(el)
   hovered.value = cell
 }
 
+function cellFromEvent(event: Event) {
+  const el = (event.target as Element | null)?.closest<HTMLElement>('button.cell')
+  if (!el) return null
+  const wAttr = el.dataset.w
+  const dAttr = el.dataset.d
+  if (wAttr == null || dAttr == null) return null
+  const w = Number(wAttr)
+  const d = Number(dAttr)
+  const cell = props.grid.weeks[w]?.[d]
+  if (!cell || cell.outOfRange) return null
+  return { el, w, d, cell }
+}
+
+function onWeeksOver(event: MouseEvent) {
+  const hit = cellFromEvent(event)
+  if (!hit) return
+  if (hovered.value?.date === hit.cell.date) return
+  inspectCoords(hit.el, hit.w, hit.d, hit.cell)
+}
+
+function onWeeksFocusIn(event: FocusEvent) {
+  const hit = cellFromEvent(event)
+  if (!hit) return
+  inspectCoords(hit.el, hit.w, hit.d, hit.cell, true)
+}
+
+function onWeeksClick(event: MouseEvent) {
+  const hit = cellFromEvent(event)
+  if (hit && hit.cell.bucket) emit('drillDay', hit.cell.date)
+}
+
 function clearTip() {
+  setActiveEl(null)
   hovered.value = undefined
+  tipTracking.value = false
+}
+
+function onScroll() {
+  metrics = null
+  if (hovered.value) clearTip()
 }
 
 const resize = new ResizeObserver(() => {
-  cardRect = null
+  metrics = null
   clearTip()
 })
 onMounted(() => {
   if (heatCard.value) {
     resize.observe(heatCard.value)
-    updateCardRect()
   }
+})
+onActivated(() => {
+  metrics = null
+  if (needScrollEnd && heatScroll.value) {
+    heatScroll.value.scrollLeft = heatScroll.value.scrollWidth
+    needScrollEnd = false
+  }
+})
+onDeactivated(() => {
+  clearTip()
+  metrics = null
 })
 onUnmounted(() => resize.disconnect())
 </script>
@@ -153,9 +284,9 @@ onUnmounted(() => resize.disconnect())
       <div
         ref="heatScroll"
         class="heat-scroll"
-        @mouseenter="updateCardRect"
+        @mouseenter="measureGrid"
         @mouseleave="clearTip"
-        @scroll.passive="clearTip"
+        @scroll.passive="onScroll"
       >
         <div class="heat-board" :style="{ '--weeks': grid.weeks.length }">
           <div class="months" aria-hidden="true">
@@ -165,25 +296,31 @@ onUnmounted(() => resize.disconnect())
               :style="{ gridColumnStart: m.week + 1 }"
             >{{ m.label }}</span>
           </div>
-          <div class="weeks" role="grid" aria-label="每日用量热力图">
-            <div v-for="(week, wi) in grid.weeks" :key="wi" class="week" role="row">
+          <div
+            ref="weeksEl"
+            class="weeks"
+            role="grid"
+            aria-label="每日用量热力图"
+            @mouseover="onWeeksOver"
+            @focusin="onWeeksFocusIn"
+            @focusout="clearTip"
+            @click="onWeeksClick"
+          >
+            <div v-for="(week, wi) in grid.weeks" :key="wi" v-memo="[week]" class="week" role="row">
               <button
-                v-for="cell in week"
+                v-for="(cell, di) in week"
                 :key="cell.date"
-                v-memo="[cell, hovered?.date === cell.date]"
                 type="button"
                 class="cell"
+                :data-w="wi"
+                :data-d="di"
                 :class="[
                   'level-' + cell.level,
-                  { out: cell.outOfRange, unknown: cell.unknown, active: hovered?.date === cell.date },
+                  { out: cell.outOfRange, unknown: cell.unknown },
                 ]"
                 :disabled="cell.outOfRange"
                 :tabindex="cell.outOfRange ? -1 : 0"
                 :aria-label="cell.outOfRange ? undefined : cellLabels.get(cell.date)"
-                @mouseenter="inspectCell($event, cell)"
-                @focus="inspectCell($event, cell)"
-                @blur="clearTip"
-                @click="!cell.outOfRange && cell.bucket && emit('drillDay', cell.date)"
               ></button>
             </div>
           </div>
@@ -193,7 +330,7 @@ onUnmounted(() => resize.disconnect())
     <div
       v-if="hoveredDetail"
       class="tip"
-      :class="{ left: alignLeft, below: tipBelow }"
+      :class="{ left: alignLeft, below: tipBelow, tracking: tipTracking }"
       aria-hidden="true"
       :style="{
         transform: `translate3d(${tipLeft}px, ${tipTop}px, 0)${tipBelow ? '' : ' translateY(-100%)'}`,
@@ -318,7 +455,7 @@ onUnmounted(() => resize.disconnect())
   border: 0;
   border-radius: 3px;
   background: var(--heat-0);
-  transition: transform 120ms var(--ease-apple), outline-color 120ms ease;
+  transition: none;
 }
 .heatmap-wrap.wide .cell {
   aspect-ratio: auto;
@@ -358,8 +495,12 @@ button.cell.active {
   border-radius: 12px;
   font-size: var(--caption);
   pointer-events: none;
+  contain: layout style paint;
   will-change: transform;
   z-index: 5;
+}
+.tip.tracking {
+  transition: transform 85ms var(--ease-apple);
 }
 .tip div {
   display: flex;

@@ -58,7 +58,7 @@ export interface Backend {
   call<T>(op: string, opts?: Partial<Request>): Promise<T>
 }
 function pad2(n: number) {
-  return String(n).padStart(2, '0')
+  return n < 10 ? '0' + n : String(n)
 }
 export function localDay(d = new Date()) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
@@ -66,12 +66,37 @@ export function localDay(d = new Date()) {
 export function tzOffset() {
   return -new Date().getTimezoneOffset()
 }
+function parseUtcDayMs(iso: string) {
+  return Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)))
+}
+const sharedUtcDate = new Date(0)
+function formatUtcDayMs(ms: number) {
+  sharedUtcDate.setTime(ms)
+  return `${sharedUtcDate.getUTCFullYear()}-${pad2(sharedUtcDate.getUTCMonth() + 1)}-${pad2(sharedUtcDate.getUTCDate())}`
+}
 export function day(delta = 0, from = localDay()) {
-  const [y, m, d] = from.split('-').map(Number)
-  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10)
+  if (delta === 0) return from
+  return formatUtcDayMs(parseUtcDayMs(from) + delta * 86400000)
+}
+// 纯字符串千分位分组，避免高频调用 BigInt.toLocaleString 反复初始化 Intl 格式化器。
+function groupDigits(digits: string) {
+  const len = digits.length
+  if (len <= 3) return digits
+  let i = len % 3
+  let out = i > 0 ? digits.slice(0, i) : ''
+  for (; i < len; i += 3) {
+    if (out) out += ','
+    out += digits.slice(i, i + 3)
+  }
+  return out
+}
+function formatBigInt(raw: bigint) {
+  if (raw < 0n) return '-' + groupDigits((-raw).toString())
+  return groupDigits(raw.toString())
 }
 export function number(v?: string | null) {
-  return v == null ? '—' : BigInt(v).toLocaleString('en-US')
+  if (v == null) return '—'
+  return formatBigInt(BigInt(v))
 }
 
 // 1 万以下原样展示，千万以下统一用万，千万至亿前用千万，过亿用亿；使用 BigInt 舍入避免大整数精度损失。
@@ -86,7 +111,7 @@ function formatTokenScale(v: string | null | undefined, compact: boolean) {
   const raw = BigInt(v)
   const negative = raw < 0n
   const abs = negative ? -raw : raw
-  if (abs < 10_000n) return (negative ? '-' : '') + abs.toLocaleString('en-US')
+  if (abs < 10_000n) return (negative ? '-' : '') + groupDigits(abs.toString())
   let idx = 0
   for (let i = tokenUnits.length - 1; i >= 0; i--) {
     if (abs >= tokenUnits[i][0]) {
@@ -109,8 +134,8 @@ function formatTokenScale(v: string | null | undefined, compact: boolean) {
       ? ''
       : frac % 10n === 0n
         ? '.' + String(frac / 10n)
-        : '.' + String(frac).padStart(2, '0')
-  const num = (negative ? '-' : '') + whole.toLocaleString('en-US') + decimal
+        : '.' + (frac < 10n ? '0' + String(frac) : String(frac))
+  const num = (negative ? '-' : '') + groupDigits(whole.toString()) + decimal
   const unit = tokenUnits[idx][1]
   return compact ? num + unit : num + ' ' + unit + ' token'
 }
@@ -190,12 +215,15 @@ export function project(k?: string | null, paths?: Record<string, string>) {
 }
 export function series(rows: Bucket[], start: string, end: string) {
   const index = new Map(rows.map((r) => [r.key, r]))
-  const days = Math.floor((Date.parse(end) - Date.parse(start)) / 86400000) + 1
+  const startMs = parseUtcDayMs(start)
+  const days = Math.floor((parseUtcDayMs(end) - startMs) / 86400000) + 1
   if (days > 90) return rows.map((b) => ({ date: b.key!, bucket: b }))
-  return Array.from({ length: days }, (_, i) => {
-    const date = day(i, start)
-    return { date, bucket: index.get(date) }
-  })
+  const out = new Array<{ date: string; bucket?: Bucket }>(days)
+  for (let i = 0; i < days; i++) {
+    const date = formatUtcDayMs(startMs + i * 86400000)
+    out[i] = { date, bucket: index.get(date) }
+  }
+  return out
 }
 
 export function hourlySeries(rows: Bucket[], date: string) {
@@ -308,9 +336,12 @@ export type HeatmapGrid = {
 }
 
 export function heatmapGrid(rows: Bucket[], start: string, end: string): HeatmapGrid {
-  const daysSpan = Math.floor((Date.parse(end) - Date.parse(start)) / 86400000) + 1
+  const startMs = parseUtcDayMs(start)
+  const endMs = parseUtcDayMs(end)
+  const daysSpan = Math.floor((endMs - startMs) / 86400000) + 1
   const clipped = daysSpan > 365
-  const windowStart = clipped ? day(-364, end) : start
+  const windowStartMs = clipped ? endMs - 364 * 86400000 : startMs
+  const windowStart = clipped ? formatUtcDayMs(windowStartMs) : start
   const windowEnd = end
   const index = new Map(rows.map((r) => [r.key, r]))
   const positives: bigint[] = []
@@ -350,25 +381,29 @@ export function heatmapGrid(rows: Bucket[], start: string, end: string): Heatmap
     return { level: 4, unknown: false }
   }
 
-  const mondayOffset = (date: string) => (new Date(Date.parse(date)).getUTCDay() + 6) % 7
-  const gridStart = day(-mondayOffset(windowStart), windowStart)
-  const gridEnd = day(6 - mondayOffset(windowEnd), windowEnd)
-  const totalDays = Math.floor((Date.parse(gridEnd) - Date.parse(gridStart)) / 86400000) + 1
+  const mondayOffsetMs = (ms: number) => {
+    sharedUtcDate.setTime(ms)
+    return (sharedUtcDate.getUTCDay() + 6) % 7
+  }
+  const gridStartMs = windowStartMs - mondayOffsetMs(windowStartMs) * 86400000
+  const gridEndMs = endMs + (6 - mondayOffsetMs(endMs)) * 86400000
+  const totalDays = Math.floor((gridEndMs - gridStartMs) / 86400000) + 1
   const weekCount = Math.ceil(totalDays / 7)
-  const weeks: HeatmapCell[][] = []
+  const weeks: HeatmapCell[][] = new Array(weekCount)
   const months: { week: number; label: string }[] = []
   let lastMonth = ''
   let lastLabelWeek = -4
 
   for (let w = 0; w < weekCount; w++) {
-    const col: HeatmapCell[] = []
+    const col: HeatmapCell[] = new Array(7)
     let monthMark: string | null = null
+    const weekBaseMs = gridStartMs + w * 7 * 86400000
     for (let d = 0; d < 7; d++) {
-      const date = day(w * 7 + d, gridStart)
+      const date = formatUtcDayMs(weekBaseMs + d * 86400000)
       const outOfRange = date < windowStart || date > windowEnd
       const bucket = outOfRange ? undefined : index.get(date)
       const { level, unknown } = outOfRange ? { level: 0 as const, unknown: false } : levelOf(bucket)
-      col.push({ date, bucket, level, unknown, outOfRange })
+      col[d] = { date, bucket, level, unknown, outOfRange }
       if (!outOfRange && monthMark == null) {
         const ym = date.slice(0, 7)
         if (ym !== lastMonth && (date.endsWith('-01') || w === 0)) {
@@ -385,8 +420,57 @@ export function heatmapGrid(rows: Bucket[], start: string, end: string): Heatmap
       }
       lastMonth = monthMark
     }
-    weeks.push(col)
+    weeks[w] = col
   }
 
   return { weeks, months, windowStart, windowEnd, clipped, activeDays }
+}
+
+// 轻量 LRU 查询缓存，按数据代际（epoch）自动失效，消除切页与切回筛选项时的重复 IPC 与重绘。
+export class QueryCache {
+  private entries = new Map<string, unknown>()
+  private epochValue = 0
+  private readonly maxSize: number
+
+  constructor(maxSize = 64) {
+    this.maxSize = maxSize
+  }
+
+  get epoch() {
+    return this.epochValue
+  }
+
+  get<T>(key: string): T | undefined {
+    if (!this.entries.has(key)) return undefined
+    const val = this.entries.get(key) as T
+    this.entries.delete(key)
+    this.entries.set(key, val)
+    return val
+  }
+
+  set<T>(key: string, value: T, expectedEpoch = this.epochValue) {
+    if (expectedEpoch !== this.epochValue) return
+    if (this.entries.has(key)) this.entries.delete(key)
+    else if (this.entries.size >= this.maxSize) {
+      const oldest = this.entries.keys().next().value
+      if (oldest !== undefined) this.entries.delete(oldest)
+    }
+    this.entries.set(key, value)
+  }
+
+  invalidate() {
+    this.epochValue++
+    this.entries.clear()
+  }
+}
+
+export function shallowEqualRecord(a: Record<string, string>, b: Record<string, string>) {
+  if (a === b) return true
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const k of keysA) {
+    if (a[k] !== b[k]) return false
+  }
+  return true
 }

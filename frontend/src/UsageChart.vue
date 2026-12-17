@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   avgTokensPerEvent,
   buildChartSlots,
@@ -56,18 +56,17 @@ const focusIndex = ref(Math.max(0, slots.value.length - 1))
 const tabStop = computed(() => Math.min(focusIndex.value, Math.max(0, slots.value.length - 1)))
 const tipX = ref(12)
 const alignLeft = ref(false)
+const tipTracking = ref(false)
 let chartBounds: DOMRect | null = null
 
 watch(
   [() => props.start, () => props.end, () => props.granularity, () => props.chartStyle],
   () => {
     hover.value = undefined
+    tipTracking.value = false
     focusIndex.value = Math.max(0, slots.value.length - 1)
   },
 )
-
-const detail = computed(() => (hover.value == null ? undefined : slots.value[hover.value]))
-const showFloatingTip = computed(() => Boolean(detail.value) && props.chartStyle !== 'sparkboard')
 
 const tipRows = [
   { key: 'total', label: '总 Token', color: 'var(--focus)', bold: true },
@@ -77,20 +76,59 @@ const tipRows = [
   { key: 'output', label: '输出', color: 'var(--output-light)', bold: false },
 ] as const
 
-const detailHit = computed(() => {
-  const hr = cacheHitPercent(detail.value?.bucket)
-  return hr == null ? '—' : hr.toFixed(1) + '%'
-})
-const detailAvg = computed(() => {
-  const avg = avgTokensPerEvent(detail.value?.bucket)
-  return avg == null ? '—' : tokens(String(avg))
+type TipView = {
+  title: string
+  hasBucket: boolean
+  reqText: string
+  rows: { key: string; label: string; color: string; bold: boolean; text: string; note: string }[]
+  hitText: string
+  avgText: string
+}
+
+// 按槽位懒缓存浮层文本，左右扫过图表时不重复执行 BigInt 与字符串格式化。
+const tipCache = new Map<number, TipView>()
+watch(slots, () => tipCache.clear())
+
+const detailView = computed<TipView | undefined>(() => {
+  const idx = hover.value
+  if (idx == null || props.chartStyle === 'sparkboard') return undefined
+  const hit = tipCache.get(idx)
+  if (hit) return hit
+  const slot = slots.value[idx]
+  if (!slot) return undefined
+  let view: TipView
+  if (!slot.bucket) {
+    view = { title: slot.title, hasBucket: false, reqText: '', rows: [], hitText: '—', avgText: '—' }
+  } else {
+    const b = slot.bucket
+    const hr = cacheHitPercent(b)
+    const avg = avgTokensPerEvent(b)
+    view = {
+      title: slot.title,
+      hasBucket: true,
+      reqText: number(b.event_count) + ' 次请求',
+      rows: tipRows.map((m) => ({
+        ...m,
+        text: tokens(value(b, m.key)),
+        note: note(b, m.key),
+      })),
+      hitText: hr == null ? '—' : hr.toFixed(1) + '%',
+      avgText: avg == null ? '—' : tokens(String(avg)),
+    }
+  }
+  tipCache.set(idx, view)
+  return view
 })
 
-function positionTip(rect: DOMRect) {
+function refreshChartBounds() {
+  chartBounds = chart.value?.getBoundingClientRect() ?? null
+}
+
+function positionTip(anchorClientX: number) {
   const bounds = chartBounds ?? chart.value?.getBoundingClientRect() ?? null
   if (!bounds) return
   chartBounds = bounds
-  const anchorX = rect.left + rect.width / 2 - bounds.left
+  const anchorX = anchorClientX - bounds.left
   const leftSide = anchorX > bounds.width / 2
   const tipWidth = Math.min(268, Math.max(0, bounds.width - 24))
   const rawX = leftSide ? anchorX - tipWidth - 22 : anchorX + 22
@@ -99,18 +137,23 @@ function positionTip(rect: DOMRect) {
   tipX.value = Math.min(maxX, Math.max(12, rawX))
 }
 
-function handleInspect(payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }) {
+function handleInspect(payload: { index: number; anchorX?: number; type: 'hover' | 'focus' }) {
   if (payload.type === 'focus') focusIndex.value = payload.index
-  positionTip(payload.rect)
+  if (props.chartStyle !== 'sparkboard' && payload.anchorX != null) {
+    positionTip(payload.anchorX)
+  }
+  tipTracking.value = hover.value != null && hover.value !== payload.index
   hover.value = payload.index
 }
 
 function handleLeave() {
   hover.value = undefined
+  tipTracking.value = false
 }
 
 function handleBlur() {
   hover.value = undefined
+  tipTracking.value = false
 }
 
 function handleMove(payload: { event: KeyboardEvent; index: number }) {
@@ -125,6 +168,7 @@ function handleMove(payload: { event: KeyboardEvent; index: number }) {
   }
   if (event.key === 'Escape') {
     hover.value = undefined
+    tipTracking.value = false
   } else if (event.key in keys) {
     const nextIdx = keys[event.key]
     const current = event.currentTarget as Element
@@ -133,7 +177,8 @@ function handleMove(payload: { event: KeyboardEvent; index: number }) {
     if (target) {
       focusIndex.value = nextIdx
       if (target === current) {
-        handleInspect({ index: nextIdx, rect: target.getBoundingClientRect(), type: 'focus' })
+        const rect = target.getBoundingClientRect()
+        handleInspect({ index: nextIdx, anchorX: rect.left + rect.width / 2, type: 'focus' })
       } else {
         target.focus({ preventScroll: true })
       }
@@ -149,6 +194,7 @@ const resize = new ResizeObserver((entries) => {
   if (width !== lastChartWidth) {
     lastChartWidth = width
     hover.value = undefined
+    tipTracking.value = false
   }
 })
 onMounted(() => {
@@ -158,11 +204,25 @@ onMounted(() => {
     resize.observe(chart.value)
   }
 })
+onActivated(() => {
+  chartBounds = null
+})
+onDeactivated(() => {
+  hover.value = undefined
+  tipTracking.value = false
+  chartBounds = null
+})
 onUnmounted(() => resize.disconnect())
 </script>
 
 <template>
-  <div class="chart" :class="embedded ? 'embedded' : 'card'" :data-chart-style="chartStyle" ref="chart">
+  <div
+    class="chart"
+    :class="embedded ? 'embedded' : 'card'"
+    :data-chart-style="chartStyle"
+    ref="chart"
+    @mouseenter="refreshChartBounds"
+  >
     <div class="chart-title">
       <h2>{{ heading }}</h2>
       <div class="legend">
@@ -259,30 +319,30 @@ onUnmounted(() => resize.disconnect())
     </template>
 
     <div
-      v-if="showFloatingTip && detail"
+      v-if="detailView"
       class="tip"
-      :class="{ left: alignLeft }"
+      :class="{ left: alignLeft, tracking: tipTracking }"
       aria-hidden="true"
       :style="{ '--tx': tipX + 'px' }"
     >
       <div class="tip-head">
-        <strong>{{ detail.title }}</strong>
-        <span v-if="detail.bucket" class="tip-req">{{ number(detail.bucket.event_count) }} 次请求</span>
+        <strong>{{ detailView.title }}</strong>
+        <span v-if="detailView.hasBucket" class="tip-req">{{ detailView.reqText }}</span>
       </div>
-      <template v-if="detail.bucket">
-        <div v-for="m in tipRows" :key="m.key" class="tip-row" :class="{ bold: m.bold }">
+      <template v-if="detailView.hasBucket">
+        <div v-for="m in detailView.rows" :key="m.key" class="tip-row" :class="{ bold: m.bold }">
           <span class="tip-lbl"><i :style="{ background: m.color }"></i>{{ m.label }}</span>
-          <b>{{ tokens(value(detail.bucket, m.key)) }}</b>
-          <small v-if="note(detail.bucket, m.key)">{{ note(detail.bucket, m.key) }}</small>
+          <b>{{ m.text }}</b>
+          <small v-if="m.note">{{ m.note }}</small>
         </div>
         <div class="tip-sep"></div>
         <div class="tip-row">
           <span class="tip-lbl">缓存命中率</span>
-          <b>{{ detailHit }}</b>
+          <b>{{ detailView.hitText }}</b>
         </div>
         <div class="tip-row">
           <span class="tip-lbl">单次均耗</span>
-          <b>{{ detailAvg }}</b>
+          <b>{{ detailView.avgText }}</b>
         </div>
       </template>
       <div v-else class="tip-empty">无事件</div>
@@ -384,8 +444,12 @@ onUnmounted(() => resize.disconnect())
   border-radius: 13px;
   font-size: var(--caption);
   pointer-events: none;
+  contain: layout style paint;
   will-change: transform;
-  animation: reveal 180ms var(--ease-apple);
+  animation: reveal 160ms var(--ease-apple);
+}
+.tip.tracking {
+  transition: transform 90ms var(--ease-apple);
 }
 @keyframes reveal {
   from { transform: translate3d(var(--tx), -46%, 0) scale(0.97); opacity: 0; }

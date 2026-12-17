@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { displayWidth, number, tokens, time, project, windowRows, rowHeight, type Agent, type Page } from './data'
 
 const props = defineProps<{ rows: Page['rows']; agents: Agent[]; projectPaths: Record<string, string> }>()
@@ -9,7 +9,6 @@ const height = ref(500)
 const start = ref(0)
 const end = ref(0)
 let scrollTop = 0
-let rafId = 0
 
 function syncWindow() {
   const next = windowRows(props.rows.length, scrollTop, height.value)
@@ -17,6 +16,18 @@ function syncWindow() {
   if (next.end !== end.value) end.value = next.end
 }
 watch([() => props.rows.length, height], syncWindow, { immediate: true })
+watch(
+  () => props.rows,
+  () => {
+    scrollTop = 0
+    if (viewport.value) {
+      viewport.value.scrollTop = 0
+      viewport.value.scrollLeft = 0
+    }
+    scrolled.value = false
+    syncWindow()
+  },
+)
 
 const names = computed(() => new Map(props.agents.map((a) => [a.agent_id, a.name])))
 const columns = [
@@ -66,24 +77,38 @@ const widths = computed(() =>
   }),
 )
 const resize = new ResizeObserver(([entry]) => {
-  height.value = entry.contentRect.height
-})
-onMounted(() => resize.observe(viewport.value!))
-onUnmounted(() => {
-  resize.disconnect()
-  if (rafId) cancelAnimationFrame(rafId)
-})
-function scroll() {
-  if (rafId) return
-  rafId = requestAnimationFrame(() => {
-    rafId = 0
-    const el = viewport.value
-    if (!el) return
-    scrollTop = el.scrollTop
+  const nextH = entry.contentRect.height
+  if (nextH > 0 && nextH !== height.value) height.value = nextH
+  const el = viewport.value
+  if (el) {
     const nextScrolled = el.scrollLeft > 0
     if (nextScrolled !== scrolled.value) scrolled.value = nextScrolled
-    syncWindow()
-  })
+  }
+})
+onMounted(() => {
+  const el = viewport.value
+  if (!el) return
+  if (el.clientHeight > 0) height.value = el.clientHeight
+  resize.observe(el)
+})
+onActivated(() => {
+  const el = viewport.value
+  if (!el) return
+  if (el.clientHeight > 0 && el.clientHeight !== height.value) height.value = el.clientHeight
+  scrollTop = el.scrollTop
+  scrolled.value = el.scrollLeft > 0
+  syncWindow()
+})
+onUnmounted(() => {
+  resize.disconnect()
+})
+function scroll() {
+  const el = viewport.value
+  if (!el) return
+  scrollTop = el.scrollTop
+  const nextScrolled = el.scrollLeft > 0
+  if (nextScrolled !== scrolled.value) scrolled.value = nextScrolled
+  syncWindow()
 }
 </script>
 
@@ -159,6 +184,7 @@ function scroll() {
   min-height: 110px;
   overscroll-behavior: contain;
   scroll-padding-top: var(--row-height);
+  contain: layout style;
 }
 .tablewrap:focus-visible {
   outline-offset: -2px;
@@ -182,7 +208,6 @@ td {
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background-color 150ms ease;
 }
 th {
   position: sticky;

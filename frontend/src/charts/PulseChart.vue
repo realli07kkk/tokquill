@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId } from 'vue'
 import {
   bigEvents,
   bigVal,
@@ -8,6 +8,7 @@ import {
   scaleMetric,
   shouldShowTick,
   smoothPath,
+  svgMeetClientX,
   type ChartSlot,
 } from '../chart'
 import { number, tokensCompact, type Bucket } from '../data'
@@ -21,7 +22,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  inspect: [payload: { index: number; rect: DOMRect; type: 'hover' | 'focus' }]
+  inspect: [payload: { index: number; anchorX?: number; type: 'hover' | 'focus' }]
   leave: []
   blur: []
   move: [payload: { event: KeyboardEvent; index: number }]
@@ -52,7 +53,19 @@ const palette = computed(() => {
 
 const axis = computed(() => scaleMetric(props.rows, metric.value))
 const ceiling = computed(() => BigInt(axis.value.ceiling))
-const yTicks = computed(() => axis.value.ticks.filter((_, i) => i % 2 === 0))
+const yTicks = computed(() => {
+  const raw = axis.value.ticks.filter((_, i) => i % 2 === 0)
+  const last = raw.length - 1
+  const ceilStr = number(String(stats.value.eventCeil))
+  const halfStr = number(String(stats.value.eventCeil / 2n))
+  return raw.map((tick, idx) => ({
+    exact: tick.exact,
+    label: tick.label,
+    y: padT + (plotH * idx) / last,
+    isBase: idx === last,
+    reqLabel: idx === last ? '0' : idx === 0 ? ceilStr : halfStr,
+  }))
+})
 
 const stats = computed(() => {
   let maxVal = -1n
@@ -160,9 +173,52 @@ const layout = computed(() => {
   return { stepX, items, reqPath, avgY }
 })
 
-function onInteract(event: Event, index: number, type: 'hover' | 'focus') {
-  const target = event.currentTarget as Element
-  emit('inspect', { index, rect: target.getBoundingClientRect(), type })
+const dotRadius = computed(() => (props.slots.length > 20 ? 2.2 : 3))
+const activeItem = computed(() =>
+  props.activeIndex != null ? layout.value.items[props.activeIndex] : undefined,
+)
+
+const svgEl = ref<SVGSVGElement>()
+let svgRect: DOMRect | null = null
+const svgResize = new ResizeObserver(() => {
+  svgRect = null
+})
+onMounted(() => {
+  if (svgEl.value) svgResize.observe(svgEl.value)
+})
+onActivated(() => {
+  svgRect = null
+})
+onDeactivated(() => {
+  svgRect = null
+})
+onUnmounted(() => svgResize.disconnect())
+
+function refreshSvgRect() {
+  svgRect = svgEl.value?.getBoundingClientRect() ?? null
+}
+
+function anchorXFor(index: number): number | undefined {
+  const item = layout.value.items[index]
+  if (!item) return undefined
+  const rect = svgRect ?? svgEl.value?.getBoundingClientRect() ?? null
+  if (!rect) return undefined
+  svgRect = rect
+  return svgMeetClientX(rect, W, H, item.cx)
+}
+
+function onZoneOver(event: MouseEvent) {
+  const target = event.target as Element | null
+  const raw = target?.getAttribute('data-i')
+  if (raw == null) return
+  const index = Number(raw)
+  if (index === props.activeIndex) return
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'hover' })
+}
+
+function onFocus(index: number) {
+  svgRect = null
+  emit('inspect', { index, anchorX: anchorXFor(index), type: 'focus' })
 }
 
 function onKey(event: KeyboardEvent, index: number) {
@@ -207,8 +263,9 @@ function onKey(event: KeyboardEvent, index: number) {
       </div>
     </div>
 
-    <div class="stage" @mouseleave="emit('leave')">
+    <div class="stage" @mouseenter="refreshSvgRect" @mouseleave="emit('leave')">
       <svg
+        ref="svgEl"
         class="chart-svg"
         :viewBox="`0 0 ${W} ${H}`"
         preserveAspectRatio="xMidYMid meet"
@@ -224,29 +281,22 @@ function onKey(event: KeyboardEvent, index: number) {
             <rect width="6" height="6" :fill="palette.bottom" fill-opacity="0.32" />
             <rect width="2.5" height="6" :fill="palette.top" fill-opacity="0.9" />
           </pattern>
-          <filter :id="`pulse-glow-${uid}`" x="-30%" y="-20%" width="160%" height="150%">
-            <feGaussianBlur stdDeviation="3.2" result="blur" />
-            <feMerge>
-              <feMergeNode in="blur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
         </defs>
 
         <!-- 水平网格与双轴刻度 -->
         <g aria-hidden="true">
-          <template v-for="(tick, idx) in yTicks" :key="tick.exact">
+          <template v-for="tick in yTicks" :key="tick.exact">
             <line
               :x1="padL"
-              :y1="padT + (plotH * idx) / (yTicks.length - 1)"
+              :y1="tick.y"
               :x2="W - padR"
-              :y2="padT + (plotH * idx) / (yTicks.length - 1)"
+              :y2="tick.y"
               class="grid-line"
-              :class="{ base: idx === yTicks.length - 1 }"
+              :class="{ base: tick.isBase }"
             />
             <text
               :x="padL - 7"
-              :y="padT + (plotH * idx) / (yTicks.length - 1) + 3.5"
+              :y="tick.y + 3.5"
               text-anchor="end"
               class="axis-text"
             >
@@ -255,11 +305,11 @@ function onKey(event: KeyboardEvent, index: number) {
             <text
               v-if="stats.maxEvents > 0n"
               :x="W - padR + 7"
-              :y="padT + (plotH * idx) / (yTicks.length - 1) + 3.5"
+              :y="tick.y + 3.5"
               text-anchor="start"
               class="axis-req"
             >
-              {{ idx === yTicks.length - 1 ? '0' : idx === 0 ? number(String(stats.eventCeil)) : number(String(stats.eventCeil / 2n)) }}
+              {{ tick.reqLabel }}
             </text>
           </template>
         </g>
@@ -285,14 +335,15 @@ function onKey(event: KeyboardEvent, index: number) {
           </text>
         </g>
 
-        <!-- 垂直准星 -->
+        <!-- 垂直准星（纯 transform 位移，零 SVG 几何重排） -->
         <line
-          v-if="activeIndex != null && layout.items[activeIndex]"
-          :x1="layout.items[activeIndex].cx"
+          v-show="activeItem"
+          x1="0"
           :y1="padT"
-          :x2="layout.items[activeIndex].cx"
+          x2="0"
           :y2="padT + plotH"
           class="guide-line"
+          :style="activeItem ? { transform: `translateX(${activeItem.cx}px)` } : undefined"
         />
 
         <!-- 柱体层 -->
@@ -300,9 +351,20 @@ function onKey(event: KeyboardEvent, index: number) {
           <g
             v-for="item in layout.items"
             :key="item.slot.key"
+            v-memo="[item, activeIndex === item.i, palette.bottom]"
             class="col"
             :class="{ selected: activeIndex === item.i }"
           >
+            <rect
+              v-if="item.isPeak && item.h > 0"
+              :x="item.x - 2.5"
+              :y="item.y - 2"
+              :width="item.barW + 5"
+              :height="item.h + 2"
+              :rx="Math.min(7, (item.barW + 5) / 2)"
+              :fill="palette.accent"
+              opacity="0.16"
+            />
             <rect
               v-if="item.h > 0"
               class="bar"
@@ -313,7 +375,6 @@ function onKey(event: KeyboardEvent, index: number) {
               :height="item.h"
               :rx="Math.min(5, item.barW / 2)"
               :fill="item.isPartial ? `url(#pulse-partial-${uid})` : item.isZero ? palette.bottom : `url(#pulse-grad-${uid})`"
-              :filter="item.isPeak ? `url(#pulse-glow-${uid})` : undefined"
             />
             <rect
               v-if="item.h > 5 && !item.isPartial"
@@ -355,20 +416,30 @@ function onKey(event: KeyboardEvent, index: number) {
           <circle
             v-for="item in layout.items"
             :key="'d-' + item.slot.key"
+            v-memo="[item.cx, item.evY, dotRadius]"
             :cx="item.cx"
             :cy="item.evY"
-            :r="activeIndex === item.i ? 4.4 : slots.length > 20 ? 2.2 : 3"
+            :r="dotRadius"
             class="req-dot"
-            :class="{ active: activeIndex === item.i }"
+          />
+          <circle
+            v-show="activeItem"
+            cx="0"
+            cy="0"
+            r="4.4"
+            class="req-dot active"
+            :style="activeItem ? { transform: `translate(${activeItem.cx}px, ${activeItem.evY}px)` } : undefined"
           />
         </g>
 
-        <!-- 交互与键盘焦点热区 -->
-        <g>
+        <!-- 交互与键盘焦点热区（事件委托） -->
+        <g @mouseover="onZoneOver">
           <rect
             v-for="item in layout.items"
             :key="'z-' + item.slot.key"
+            v-memo="[item.slot.key, item.slot.title, item.i === tabStop, layout.stepX]"
             class="slot-zone"
+            :data-i="item.i"
             :x="padL + layout.stepX * item.i"
             :y="padT"
             :width="layout.stepX"
@@ -376,8 +447,7 @@ function onKey(event: KeyboardEvent, index: number) {
             role="img"
             :aria-label="item.slot.title"
             :tabindex="item.i === tabStop ? 0 : -1"
-            @mouseenter="onInteract($event, item.i, 'hover')"
-            @focus="onInteract($event, item.i, 'focus')"
+            @focus="onFocus(item.i)"
             @blur="emit('blur')"
             @keydown="onKey($event, item.i)"
           />
@@ -479,7 +549,6 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .x-tick.active {
   fill: var(--accent);
-  font-weight: 650;
 }
 .avg-line {
   stroke-width: 1.1;
@@ -497,7 +566,7 @@ function onKey(event: KeyboardEvent, index: number) {
   stroke-opacity: 0.55;
 }
 .col {
-  transition: opacity 150ms ease;
+  transition: opacity 90ms ease;
 }
 .inspecting .col:not(.selected) {
   opacity: 0.34;
@@ -506,7 +575,6 @@ function onKey(event: KeyboardEvent, index: number) {
   transform-box: fill-box;
   transform-origin: bottom;
   animation: grow 260ms var(--ease-apple);
-  transition: opacity 150ms ease;
 }
 @keyframes grow {
   from { transform: scaleY(0); }
@@ -531,7 +599,6 @@ function onKey(event: KeyboardEvent, index: number) {
   fill: var(--surface);
   stroke: #e08b20;
   stroke-width: 1.8;
-  transition: r 140ms var(--ease-apple);
 }
 .req-dot.active {
   fill: #e08b20;
