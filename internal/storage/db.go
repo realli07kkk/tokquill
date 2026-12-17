@@ -22,7 +22,14 @@ var schema string
 //go:embed archive.sql
 var archive string
 
-type DB struct{ read, write *sql.DB }
+type DB struct {
+	read, write    *sql.DB
+	mu             sync.Mutex
+	tombstoneReady bool
+	tombstoneHasCl bool
+	tombstoneCl    Cleanup
+	tombstones     int64
+}
 
 func (d *DB) Close() {
 	if d.read != nil {
@@ -62,7 +69,7 @@ func pool(path string, ro bool) (*sql.DB, error) {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	q := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "trusted_schema(0)"}}
+	q := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "trusted_schema(0)", "cache_size(-8000)", "temp_store(MEMORY)"}}
 	if ro {
 		q.Set("mode", "ro")
 		q.Add("_pragma", "query_only(1)")
@@ -75,7 +82,12 @@ func pool(path string, ro bool) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	if ro {
+		db.SetMaxOpenConns(4)
+		db.SetMaxIdleConns(4)
+	} else {
+		db.SetMaxOpenConns(1)
+	}
 	return db, nil
 }
 
@@ -238,5 +250,49 @@ func (d *DB) Archive(ctx context.Context, now int64) (Cleanup, error) {
 	if err != nil {
 		return Cleanup{}, err
 	}
+	d.mu.Lock()
+	if d.tombstoneReady {
+		d.tombstones += c.Archived
+		d.tombstoneHasCl = true
+		d.tombstoneCl = c
+	}
+	d.mu.Unlock()
+	if c.Archived > 0 || c.Expired > 0 {
+		// 归档删除明细后顺带做非阻塞检查点与统计优化，避免 WAL 持续膨胀。
+		_, _ = d.write.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
+		_, _ = d.write.ExecContext(ctx, "PRAGMA optimize")
+	}
 	return c, nil
+}
+
+// ArchiveIfNeeded 在没有待归档明细与过期时延且已有清理记录时跳过写事务，避免空闲轮询反复刷 WAL。
+func (d *DB) ArchiveIfNeeded(ctx context.Context, now int64) (Cleanup, error) {
+	var c Cleanup
+	err := d.read.QueryRowContext(ctx, "SELECT at_ms,archived,expired FROM cleanup").Scan(&c.At, &c.Archived, &c.Expired)
+	if err == nil {
+		var marker int
+		oldEvents := d.read.QueryRowContext(ctx, "SELECT 1 FROM usage_events WHERE day < ? LIMIT 1", now/core.Day-29).Scan(&marker)
+		if oldEvents == sql.ErrNoRows {
+			oldBindings := d.read.QueryRowContext(ctx, "SELECT 1 FROM latency_bindings WHERE first_seen_ms<=? LIMIT 1", now-30*core.Day).Scan(&marker)
+			if oldBindings == sql.ErrNoRows {
+				return c, nil
+			}
+			if oldBindings != nil {
+				return Cleanup{}, classify(oldBindings)
+			}
+		} else if oldEvents != nil {
+			return Cleanup{}, classify(oldEvents)
+		}
+	} else if err != sql.ErrNoRows {
+		return Cleanup{}, classify(err)
+	}
+	return d.Archive(ctx, now)
+}
+
+// Checkpoint 触发一次非阻塞 WAL 检查点，限制常驻场景下的 WAL 体积。
+func (d *DB) Checkpoint(ctx context.Context) {
+	if d == nil || d.write == nil {
+		return
+	}
+	_, _ = d.write.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
 }

@@ -107,7 +107,7 @@ func (s *Session) Finish(result, issue string) error {
 }
 func (s *Session) Open(src core.Source) (core.Checkpoint, error) {
 	key := [2]string{src.Key, src.Generation}
-	if s.src.Key != "" || !src.Valid() || s.seen[key] || len(s.seen) >= 100000 {
+	if s.src.Key != "" || !src.Valid() || s.seen[key] || len(s.seen) >= 1000000 {
 		return core.Checkpoint{}, core.Protocol
 	}
 	s.seen[key] = true
@@ -117,6 +117,51 @@ func (s *Session) Open(src core.Source) (core.Checkpoint, error) {
 		s.cp = p
 	}
 	return p, classify(e)
+}
+
+// Touch 记录已被内存快速路径确认未变化的来源，供扫描完成后安全回收已删文件的陈旧游标。
+func (s *Session) Touch(src core.Source) {
+	if !src.Valid() {
+		return
+	}
+	s.seen[[2]string{src.Key, src.Generation}] = true
+}
+
+// PruneStaleCheckpoints 仅在整目录扫描完全成功后清理不再存在于磁盘的旧游标，避免游标表无限增长。
+func (s *Session) PruneStaleCheckpoints(ctx context.Context) error {
+	rows, err := s.db.read.QueryContext(ctx, `SELECT source_key,generation FROM source_checkpoints WHERE agent_id=? AND root_id=?`, s.agent.ID, s.root)
+	if err != nil {
+		return classify(err)
+	}
+	var stale [][2]string
+	for rows.Next() {
+		var k [2]string
+		if err = rows.Scan(&k[0], &k[1]); err != nil {
+			rows.Close()
+			return classify(err)
+		}
+		if !s.seen[k] {
+			stale = append(stale, k)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || len(stale) == 0 {
+		return classify(err)
+	}
+	return s.db.tx(ctx, func(t *sql.Tx) error {
+		del, e := t.PrepareContext(ctx, `DELETE FROM source_checkpoints WHERE agent_id=? AND root_id=? AND source_key=? AND generation=?`)
+		if e != nil {
+			return e
+		}
+		defer del.Close()
+		for _, k := range stale {
+			if _, e = del.ExecContext(ctx, s.agent.ID, s.root, k[0], k[1]); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
 }
 func (s *Session) load(q reader, src core.Source) (core.Checkpoint, error) {
 	var cp core.Checkpoint
@@ -180,15 +225,31 @@ func (s *Session) Commit(b core.Batch) (core.Checkpoint, error) {
 		if id != s.agent.Identity {
 			return core.Incompatible
 		}
-		for _, ev := range b.Events {
-			fresh, e := insert(ctx, t, a, ev)
-			if e != nil {
-				return e
+		if len(b.Events) > 0 {
+			var insID, selHash, insPlain, insLinked, delBind *sql.Stmt
+			if len(b.Events) > 1 {
+				if insID, e = t.PrepareContext(ctx, "INSERT INTO event_ids VALUES(?,?,?,?,NULL) ON CONFLICT DO NOTHING"); e != nil {
+					return e
+				}
+				defer insID.Close()
 			}
-			if fresh {
-				n.Inserted++
-			} else {
-				n.Duplicates++
+			defer func() {
+				for _, st := range []*sql.Stmt{selHash, insPlain, insLinked, delBind} {
+					if st != nil {
+						st.Close()
+					}
+				}
+			}()
+			for _, ev := range b.Events {
+				fresh, e := insert(ctx, t, a, ev, len(b.Events) > 1, insID, &selHash, &insPlain, &insLinked, &delBind)
+				if e != nil {
+					return e
+				}
+				if fresh {
+					n.Inserted++
+				} else {
+					n.Duplicates++
+				}
 			}
 		}
 		for _, v := range b.Bindings {
@@ -234,15 +295,30 @@ func (s *Session) Commit(b core.Batch) (core.Checkpoint, error) {
 	}
 	return s.cp, nil
 }
-func insert(ctx context.Context, t *sql.Tx, a string, v core.Event) (bool, error) {
+func insert(ctx context.Context, t *sql.Tx, a string, v core.Event, batch bool, insID *sql.Stmt, selHash, insPlain, insLinked, delBind **sql.Stmt) (bool, error) {
 	hash := v.Fact()
-	r, e := t.ExecContext(ctx, "INSERT INTO event_ids VALUES(?,?,?,?,NULL) ON CONFLICT DO NOTHING", a, v.Key, v.Link, hash)
+	var r sql.Result
+	var e error
+	if insID != nil {
+		r, e = insID.ExecContext(ctx, a, v.Key, v.Link, hash)
+	} else {
+		r, e = t.ExecContext(ctx, "INSERT INTO event_ids VALUES(?,?,?,?,NULL) ON CONFLICT DO NOTHING", a, v.Key, v.Link, hash)
+	}
 	if e != nil {
 		return false, e
 	}
 	if n, _ := r.RowsAffected(); n == 0 {
 		var prior string
-		e = t.QueryRowContext(ctx, "SELECT fact_hash FROM event_ids WHERE agent_id=? AND event_key=?", a, v.Key).Scan(&prior)
+		if batch {
+			if *selHash == nil {
+				if *selHash, e = t.PrepareContext(ctx, "SELECT fact_hash FROM event_ids WHERE agent_id=? AND event_key=?"); e != nil {
+					return false, e
+				}
+			}
+			e = (*selHash).QueryRowContext(ctx, a, v.Key).Scan(&prior)
+		} else {
+			e = t.QueryRowContext(ctx, "SELECT fact_hash FROM event_ids WHERE agent_id=? AND event_key=?", a, v.Key).Scan(&prior)
+		}
 		if e == sql.ErrNoRows {
 			return false, core.BindingConflict
 		}
@@ -251,9 +327,41 @@ func insert(ctx context.Context, t *sql.Tx, a string, v core.Event) (bool, error
 		}
 		return false, e
 	}
-	_, e = t.ExecContext(ctx, `INSERT INTO usage_events(agent_id,event_key,at_ms,project_key,model,input,cache_read,cache_write,output,input_total,latency_ms) VALUES(?,?,?,?,?,?,?,?,?,?,(SELECT latency_ms FROM latency_bindings WHERE agent_id=? AND link_key=?))`, a, v.Key, v.At, v.Project, v.Model, v.Input, v.Read, v.Write, v.Output, v.InputTotal, a, v.Link)
-	if e == nil && v.Link != nil {
-		_, e = t.ExecContext(ctx, "DELETE FROM latency_bindings WHERE agent_id=? AND link_key=?", a, v.Link)
+	if v.Link == nil {
+		const sqlPlain = `INSERT INTO usage_events(agent_id,event_key,at_ms,project_key,model,input,cache_read,cache_write,output,input_total,latency_ms) VALUES(?,?,?,?,?,?,?,?,?,?,NULL)`
+		if batch {
+			if *insPlain == nil {
+				if *insPlain, e = t.PrepareContext(ctx, sqlPlain); e != nil {
+					return false, e
+				}
+			}
+			_, e = (*insPlain).ExecContext(ctx, a, v.Key, v.At, v.Project, v.Model, v.Input, v.Read, v.Write, v.Output, v.InputTotal)
+		} else {
+			_, e = t.ExecContext(ctx, sqlPlain, a, v.Key, v.At, v.Project, v.Model, v.Input, v.Read, v.Write, v.Output, v.InputTotal)
+		}
+		return true, e
+	}
+	const sqlLinked = `INSERT INTO usage_events(agent_id,event_key,at_ms,project_key,model,input,cache_read,cache_write,output,input_total,latency_ms) VALUES(?,?,?,?,?,?,?,?,?,?,(SELECT latency_ms FROM latency_bindings WHERE agent_id=? AND link_key=?))`
+	if batch {
+		if *insLinked == nil {
+			if *insLinked, e = t.PrepareContext(ctx, sqlLinked); e != nil {
+				return false, e
+			}
+		}
+		_, e = (*insLinked).ExecContext(ctx, a, v.Key, v.At, v.Project, v.Model, v.Input, v.Read, v.Write, v.Output, v.InputTotal, a, v.Link)
+		if e == nil {
+			if *delBind == nil {
+				if *delBind, e = t.PrepareContext(ctx, "DELETE FROM latency_bindings WHERE agent_id=? AND link_key=?"); e != nil {
+					return false, e
+				}
+			}
+			_, e = (*delBind).ExecContext(ctx, a, v.Link)
+		}
+	} else {
+		_, e = t.ExecContext(ctx, sqlLinked, a, v.Key, v.At, v.Project, v.Model, v.Input, v.Read, v.Write, v.Output, v.InputTotal, a, v.Link)
+		if e == nil {
+			_, e = t.ExecContext(ctx, "DELETE FROM latency_bindings WHERE agent_id=? AND link_key=?", a, v.Link)
+		}
 	}
 	return true, e
 }

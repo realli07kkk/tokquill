@@ -246,6 +246,30 @@ type State struct {
 	Cleanup    *Cleanup `json:"cleanup"`
 }
 
+// Scans 仅查询各目录最近一次扫描状态，避免概览路径触发 event_ids 全表扫描。
+func (d *DB) Scans(ctx context.Context) ([]Scan, error) {
+	out := []Scan{}
+	if d == nil {
+		return out, nil
+	}
+	rows, e := d.read.QueryContext(ctx, `SELECT agent_id,root_id,result,coalesce(issue_code,''),last_success_ms,started_ms,finished_ms,inserted_count,duplicate_count,skipped_count FROM scan_status ORDER BY agent_id,root_id`)
+	if e != nil {
+		return out, classify(e)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Scan
+		if e = rows.Scan(&r.ID, &r.Root, &r.Result, &r.Issue, &r.Success, &r.Started, &r.Finished, &r.Inserted, &r.Duplicates, &r.Skipped); e != nil {
+			return out, classify(e)
+		}
+		if !core.AgentID(r.ID) || strings.ContainsAny(r.Issue, "\r\n") {
+			return out, core.Storage
+		}
+		out = append(out, r)
+	}
+	return out, classify(rows.Err())
+}
+
 func (d *DB) State(ctx context.Context) (State, error) {
 	st := State{Scans: []Scan{}}
 	if d == nil {
@@ -274,15 +298,31 @@ func (d *DB) State(ctx context.Context) (State, error) {
 	if e = rows.Err(); e != nil {
 		return st, classify(e)
 	}
-	if e = t.QueryRowContext(ctx, "SELECT count(*) FROM purged_usage_events").Scan(&st.Tombstones); e != nil {
-		return st, classify(e)
-	}
 	var c Cleanup
+	hasCleanup := false
 	e = t.QueryRowContext(ctx, "SELECT at_ms,archived,expired FROM cleanup").Scan(&c.At, &c.Archived, &c.Expired)
 	if e == nil {
+		hasCleanup = true
 		st.Cleanup = &c
 	} else if e != sql.ErrNoRows {
 		return st, classify(e)
+	}
+	d.mu.Lock()
+	cached := d.tombstoneReady && d.tombstoneHasCl == hasCleanup && (!hasCleanup || d.tombstoneCl == c)
+	tombstones := d.tombstones
+	d.mu.Unlock()
+	if cached {
+		st.Tombstones = tombstones
+	} else {
+		if e = t.QueryRowContext(ctx, "SELECT count(*) FROM purged_usage_events").Scan(&st.Tombstones); e != nil {
+			return st, classify(e)
+		}
+		d.mu.Lock()
+		d.tombstoneReady = true
+		d.tombstoneHasCl = hasCleanup
+		d.tombstoneCl = c
+		d.tombstones = st.Tombstones
+		d.mu.Unlock()
 	}
 	return st, classify(t.Commit())
 }
