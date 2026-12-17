@@ -10,4 +10,5 @@ export interface Filter {
     "group_by": string;
     "cursor": string;
     "limit": number;
+    "tz_offset_minutes"?: number;
 }

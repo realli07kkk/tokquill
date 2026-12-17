@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/realli07kkk/tokquill/internal/core"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,21 +16,22 @@ import (
 var names = []string{"input", "cache_read", "cache_write", "output", "input_total", "total"}
 
 type Filter struct {
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Agent   string `json:"agent"`
-	Project string `json:"project"`
-	Model   string `json:"model"`
-	Group   string `json:"group_by"`
-	Cursor  string `json:"cursor"`
-	Limit   int    `json:"limit"`
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Agent    string `json:"agent"`
+	Project  string `json:"project"`
+	Model    string `json:"model"`
+	Group    string `json:"group_by"`
+	Cursor   string `json:"cursor"`
+	Limit    int    `json:"limit"`
+	TZOffset int    `json:"tz_offset_minutes,omitempty"`
 }
 
 func Date(day int64) string { return time.UnixMilli(day * core.Day).UTC().Format(time.DateOnly) }
 func (f Filter) bounds() (int64, int64, error) {
 	l, e := time.Parse(time.DateOnly, f.From)
 	h, e2 := time.Parse(time.DateOnly, f.To)
-	if e != nil || e2 != nil || !h.After(l) || f.Agent != "" && !core.AgentID(f.Agent) || f.Project != "" && f.Project != "~" && !core.Digest(f.Project) || f.Model != "" && f.Model != "~" && !core.Model(f.Model) {
+	if e != nil || e2 != nil || !h.After(l) || f.TZOffset < -840 || f.TZOffset > 840 || f.Agent != "" && !core.AgentID(f.Agent) || f.Project != "" && f.Project != "~" && !core.Digest(f.Project) || f.Model != "" && f.Model != "~" && !core.Model(f.Model) {
 		return 0, 0, core.Invalid
 	}
 	return l.UnixMilli() / core.Day, h.UnixMilli() / core.Day, nil
@@ -101,10 +103,27 @@ func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 		outer += fmt.Sprintf(",sum(%s_s),sum(%s_k)", n, n)
 	}
 	clause, params := f.where()
-	where := " WHERE day>=? AND day<?" + clause + " GROUP BY 1 "
-	args := append([]any{lo, hi}, params...)
-	q := "WITH buckets AS (SELECT " + key + " AS k," + history + " FROM " + table + where + " UNION ALL SELECT " + key + "," + detail + " FROM usage_events" + where + ") SELECT k," + outer + " FROM buckets GROUP BY k ORDER BY k"
-	rows, e := d.read.QueryContext(ctx, q, append(args, args...)...)
+	histWhere := " WHERE day>=? AND day<?" + clause + " GROUP BY 1 "
+	histArgs := append([]any{lo, hi}, params...)
+	detailKey := key
+	var detailArgs []any
+	var detailWhere string
+	if f.TZOffset == 0 {
+		detailWhere = histWhere
+		detailArgs = histArgs
+	} else {
+		// 存储保持 UTC；近期明细有精确毫秒，按请求时区偏移对齐本地日界，已归档日桶继续按日汇总合并。
+		offsetMs := int64(f.TZOffset) * 60_000
+		if f.Group == "day" {
+			detailKey = "date((CASE WHEN at_ms+?>=0 THEN (at_ms+?)/86400000 ELSE (at_ms+?-86399999)/86400000 END)*86400,'unixepoch')"
+			detailArgs = append(detailArgs, offsetMs, offsetMs, offsetMs)
+		}
+		detailWhere = " WHERE at_ms>=? AND at_ms<?" + clause + " GROUP BY 1 "
+		detailArgs = append(detailArgs, lo*core.Day-offsetMs, hi*core.Day-offsetMs)
+		detailArgs = append(detailArgs, params...)
+	}
+	q := "WITH buckets AS (SELECT " + key + " AS k," + history + " FROM " + table + histWhere + " UNION ALL SELECT " + detailKey + "," + detail + " FROM usage_events" + detailWhere + ") SELECT k," + outer + " FROM buckets GROUP BY k ORDER BY k"
+	rows, e := d.read.QueryContext(ctx, q, append(histArgs, detailArgs...)...)
 	if e != nil {
 		return out, classify(e)
 	}
@@ -168,7 +187,7 @@ func (d *DB) Recent(ctx context.Context, f Filter, now int64) (Page, error) {
 	out.Truncated = lo < cut
 	lo = max(lo, cut)
 	clause, args := f.where()
-	fingerprint := core.Key(f.From, f.To, f.Agent, f.Project, f.Model)
+	fingerprint := core.Key(f.From, f.To, f.Agent, f.Project, f.Model, strconv.Itoa(f.TZOffset))
 	if f.Cursor != "" {
 		var pos position
 		b, e := base64.RawURLEncoding.DecodeString(f.Cursor)
@@ -181,8 +200,11 @@ func (d *DB) Recent(ctx context.Context, f Filter, now int64) (Page, error) {
 	if d == nil {
 		return out, nil
 	}
+	offsetMs := int64(f.TZOffset) * 60_000
+	startMs := lo*core.Day - offsetMs
+	endMs := hi*core.Day - offsetMs
 	q := `SELECT agent_id,event_key,at_ms,project_key,model,input,cache_read,cache_write,output,input_total,total,latency_ms FROM usage_events WHERE at_ms>=? AND at_ms<?` + clause + " ORDER BY at_ms DESC,agent_id,event_key LIMIT ?"
-	args = append(append([]any{lo * core.Day, hi * core.Day}, args...), f.Limit+1)
+	args = append(append([]any{startMs, endMs}, args...), f.Limit+1)
 	rows, e := d.read.QueryContext(ctx, q, args...)
 	if e != nil {
 		return out, classify(e)

@@ -61,3 +61,48 @@ func TestRead(t *testing.T) {
 		t.Fatal(o, e)
 	}
 }
+
+func TestLocalTimezoneOffset(t *testing.T) {
+	d := database(t)
+	s := session(t, d, false)
+	// 2026-01-01 18:00:00 UTC = 2026-01-02 02:00:00 UTC+8
+	atUTC := int64(20454)*core.Day + 18*3600*1000
+	ev := core.Event{
+		Key: core.Key("tz1"), At: atUTC,
+		Input: core.Ptr(int64(10)), Read: core.Ptr(int64(0)), Write: core.Ptr(int64(0)), Output: core.Ptr(int64(5)),
+		Model: core.Ptr("tz-model"),
+	}
+	if _, e := s.Commit(batch(0, ev)); e != nil {
+		t.Fatal(e)
+	}
+	if e := s.Finish("success", ""); e != nil {
+		t.Fatal(e)
+	}
+	utcDay := Date(20454)
+	nextDay := Date(20455)
+	dayAfter := Date(20456)
+
+	// UTC 下归入 2026-01-01
+	oUTC, e := d.Overview(t.Context(), Filter{From: utcDay, To: dayAfter, Group: "day"})
+	if e != nil || len(oUTC.Groups) != 1 || *oUTC.Groups[0].Key != utcDay {
+		t.Fatal(oUTC, e)
+	}
+	// UTC+8 下归入 2026-01-02
+	oLocal, e := d.Overview(t.Context(), Filter{From: nextDay, To: dayAfter, Group: "day", TZOffset: 480})
+	if e != nil || oLocal.N != 1 || len(oLocal.Groups) != 1 || *oLocal.Groups[0].Key != nextDay {
+		t.Fatal(oLocal, e)
+	}
+	// Recent 同样按本地日界筛选
+	pLocal, e := d.Recent(t.Context(), Filter{From: nextDay, To: dayAfter, Limit: 10, TZOffset: 480}, atUTC)
+	if e != nil || len(pLocal.Rows) != 1 || pLocal.Rows[0].At != atUTC {
+		t.Fatal(pLocal, e)
+	}
+	pMiss, e := d.Recent(t.Context(), Filter{From: utcDay, To: nextDay, Limit: 10, TZOffset: 480}, atUTC)
+	if e != nil || len(pMiss.Rows) != 0 {
+		t.Fatal(pMiss, e)
+	}
+	// 非法偏移拒绝
+	if _, e := d.Overview(t.Context(), Filter{From: utcDay, To: nextDay, TZOffset: 900}); e != core.Invalid {
+		t.Fatalf("want INVALID_ARGUMENT, got %v", e)
+	}
+}
