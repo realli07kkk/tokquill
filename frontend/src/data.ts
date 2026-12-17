@@ -132,6 +132,15 @@ export function ratio(v: string | null, top: string | null) {
   if (v == null || !top || BigInt(top) === 0n) return 0
   return Number((BigInt(v) * 10000n) / BigInt(top)) / 100
 }
+// 归一化到 0..100 的安全小数，避免把百亿级原始 Token 数直接塞入 WebKit 32-bit float flex-grow 导致精度丢失。
+export function flexWeight(v: string | null | undefined, total: string | null | undefined) {
+  if (v == null || !total) return 0
+  const denom = BigInt(total)
+  if (denom <= 0n) return 0
+  const num = BigInt(v)
+  if (num <= 0n) return 0
+  return Number((num * 1_000_000n) / denom) / 10_000
+}
 export function value(b?: Bucket, key = 'total') {
   return b?.metrics[key]?.sum ?? null
 }

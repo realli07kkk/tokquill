@@ -1,13 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { displayWidth, number, tokens, time, project, windowRows, rowHeight, type Agent, type Page } from './data'
 
 const props = defineProps<{ rows: Page['rows']; agents: Agent[]; projectPaths: Record<string, string> }>()
 const viewport = ref<HTMLElement>()
-const top = ref(0)
 const scrolled = ref(false)
 const height = ref(500)
-const visible = computed(() => windowRows(props.rows.length, top.value, height.value))
+const start = ref(0)
+const end = ref(0)
+let scrollTop = 0
+let rafId = 0
+
+function syncWindow() {
+  const next = windowRows(props.rows.length, scrollTop, height.value)
+  if (next.start !== start.value) start.value = next.start
+  if (next.end !== end.value) end.value = next.end
+}
+watch([() => props.rows.length, height], syncWindow, { immediate: true })
+
 const names = computed(() => new Map(props.agents.map((a) => [a.agent_id, a.name])))
 const columns = [
   { key: 'input_total', label: '输入合计' },
@@ -22,21 +32,58 @@ const formatCell = (key: string, v: string | null) =>
   key === 'latency_ms' ? number(v) : tokens(v)
 const cellTitle = (key: string, v: string | null) =>
   v == null ? undefined : key === 'latency_ms' ? number(v) + ' ms' : number(v) + ' token'
+
+const formattedRows = computed(() =>
+  props.rows.map((row) => ({
+    timeText: time(row.at_ms),
+    agentText: names.value.get(row.agent_id!) ?? row.agent_id!,
+    modelMissing: row.model == null,
+    modelTitle: row.model ?? '',
+    modelText: row.model ?? '—',
+    projectText: project(row.project_key, props.projectPaths),
+    cells: columns.map(({ key }) => ({
+      key,
+      missing: row[key] == null,
+      sum: key === 'total',
+      title: cellTitle(key, row[key]),
+      text: formatCell(key, row[key]),
+    })),
+  })),
+)
+const visibleRows = computed(() => formattedRows.value.slice(start.value, end.value))
+
 // 按整页预留数字宽度，虚拟行切换时保持列对齐。大数优先横向滚动，不截断。
-const widths = computed(() => columns.map(({ key, label }) => {
-  const headerWidth = displayWidth(label)
-  const cellWidth = Math.max(0, ...props.rows.map((row) => displayWidth(formatCell(key, row[key]))))
-  const padding = key === 'latency_ms' ? 24 : 18
-  return Math.max(72, padding + Math.max(headerWidth, cellWidth))
-}))
+const widths = computed(() =>
+  columns.map(({ key, label }, ci) => {
+    const headerWidth = displayWidth(label)
+    let cellWidth = 0
+    for (const row of formattedRows.value) {
+      const w = displayWidth(row.cells[ci].text)
+      if (w > cellWidth) cellWidth = w
+    }
+    const padding = key === 'latency_ms' ? 24 : 18
+    return Math.max(72, padding + Math.max(headerWidth, cellWidth))
+  }),
+)
 const resize = new ResizeObserver(([entry]) => {
   height.value = entry.contentRect.height
 })
 onMounted(() => resize.observe(viewport.value!))
-onUnmounted(() => resize.disconnect())
+onUnmounted(() => {
+  resize.disconnect()
+  if (rafId) cancelAnimationFrame(rafId)
+})
 function scroll() {
-  top.value = viewport.value!.scrollTop
-  scrolled.value = viewport.value!.scrollLeft > 0
+  if (rafId) return
+  rafId = requestAnimationFrame(() => {
+    rafId = 0
+    const el = viewport.value
+    if (!el) return
+    scrollTop = el.scrollTop
+    const nextScrolled = el.scrollLeft > 0
+    if (nextScrolled !== scrolled.value) scrolled.value = nextScrolled
+    syncWindow()
+  })
 }
 </script>
 
@@ -53,10 +100,10 @@ function scroll() {
   >
     <table class="history" :aria-rowcount="rows.length + 1">
       <colgroup>
+        <col style="width: 122px" />
+        <col style="width: 92px" />
         <col style="width: 124px" />
-        <col style="width: 96px" />
-        <col style="width: 128px" />
-        <col style="width: 136px" />
+        <col style="width: 132px" />
         <col v-for="(col, i) in columns" :key="col.key" :style="{ width: widths[i] + 'px' }" />
       </colgroup>
       <thead>
@@ -70,34 +117,35 @@ function scroll() {
       </thead>
       <tbody>
         <tr
-          v-if="visible.start"
+          v-if="start"
           aria-hidden="true"
-          :style="{ height: visible.start * rowHeight + 'px' }"
+          :style="{ height: start * rowHeight + 'px' }"
         ></tr>
         <tr
-          v-for="(row, i) in rows.slice(visible.start, visible.end)"
-          :key="visible.start + i"
-          :aria-rowindex="visible.start + i + 2"
+          v-for="(row, i) in visibleRows"
+          :key="start + i"
+          v-memo="[row]"
+          :aria-rowindex="start + i + 2"
         >
-          <td>{{ time(row.at_ms) }}</td>
-          <td class="agent" :title="names.get(row.agent_id!) ?? row.agent_id!">
-            {{ names.get(row.agent_id!) ?? row.agent_id }}
+          <td>{{ row.timeText }}</td>
+          <td class="agent" :title="row.agentText">
+            {{ row.agentText }}
           </td>
-          <td class="model" :class="{ missing: row.model == null }" :title="row.model ?? ''">
-            {{ row.model ?? '—' }}
+          <td class="model" :class="{ missing: row.modelMissing }" :title="row.modelTitle">
+            {{ row.modelText }}
           </td>
-          <td :title="project(row.project_key, projectPaths)">{{ project(row.project_key, projectPaths) }}</td>
+          <td :title="row.projectText">{{ row.projectText }}</td>
           <td
-            v-for="{ key } in columns"
-            :key="key"
-            :class="{ missing: row[key] == null, sum: key === 'total' }"
-            :title="cellTitle(key, row[key])"
-          >{{ formatCell(key, row[key]) }}</td>
+            v-for="cell in row.cells"
+            :key="cell.key"
+            :class="{ missing: cell.missing, sum: cell.sum }"
+            :title="cell.title"
+          >{{ cell.text }}</td>
         </tr>
         <tr
-          v-if="visible.end < rows.length"
+          v-if="end < rows.length"
           aria-hidden="true"
-          :style="{ height: (rows.length - visible.end) * rowHeight + 'px' }"
+          :style="{ height: (rows.length - end) * rowHeight + 'px' }"
         ></tr>
       </tbody>
     </table>

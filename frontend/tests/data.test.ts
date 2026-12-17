@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  number, tokens, tokensCompact, time, project, ratio, day, series, note, scale, windowRows, rowHeight, composition,
+  number, tokens, tokensCompact, time, project, ratio, flexWeight, day, series, note, scale, windowRows, rowHeight, composition,
   historyRecords, heatmapGrid, type Bucket, type Metric,
 } from '../src/data.ts'
 test('整数精度和缺项', () => {
@@ -9,6 +9,10 @@ test('整数精度和缺项', () => {
   assert.equal(number(null), '—')
   assert.equal(number('0'), '0')
   assert.equal(ratio('1', '4'), 25)
+  assert.equal(flexWeight('845120', '1336800'), 63.2196)
+  assert.equal(flexWeight('9223372036854775806', '9223372036854775807'), 99.9999)
+  assert.equal(flexWeight('0', '100'), 0)
+  assert.equal(flexWeight(null, '100'), 0)
   assert.equal(
     note({
       event_count: '2',

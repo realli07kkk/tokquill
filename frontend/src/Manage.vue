@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import {
   Activity, Blocks, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle, RefreshCw, ShieldCheck,
   SlidersHorizontal, Trash2, X,
@@ -37,7 +37,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   theme: [v: string]
-  changed: [id?: string]
+  changed: [id?: string, reloadProjects?: boolean]
   scan: [id: string, replay: boolean]
   error: [e: unknown]
   flash: [msg: string]
@@ -79,6 +79,20 @@ const step = ref(''),
   saving = ref(false),
   seconds = ref(Number(props.status.scan_interval_seconds)),
   digest = ref(props.status.digest)
+watch(
+  () => props.status.digest,
+  (next) => {
+    digest.value = next
+  },
+)
+watch(
+  () => props.status.scan_interval_seconds,
+  (next, prev) => {
+    if (seconds.value === Number(prev)) {
+      seconds.value = Number(next)
+    }
+  },
+)
 const validInterval = computed(
   () => Number.isInteger(seconds.value) && seconds.value >= 5 && seconds.value <= 3600,
 )
@@ -200,7 +214,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       digest.value = st.digest
     }
     await load()
-    emit('changed', op === 'enable' ? id : undefined)
+    emit('changed', op === 'enable' ? id : undefined, op !== 'interval')
   } catch (e) {
     const code = (e as { code?: string })?.code
     if (op === 'enable' && (code === 'SOURCE_DENIED' || code === 'ROOT_OVERLAP')) {

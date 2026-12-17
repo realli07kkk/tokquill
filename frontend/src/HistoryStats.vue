@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Calendar, ChevronRight, Cpu, Flame, FolderKanban } from '@lucide/vue'
 import {
   heatmapGrid,
@@ -11,10 +11,10 @@ import {
   tokens,
   value,
   type Bucket,
-  type HeatmapCell,
   type Summary,
 } from './data'
 import Segments from './Segments.vue'
+import HistoryHeatmap from './HistoryHeatmap.vue'
 
 const props = defineProps<{
   summary: Summary
@@ -40,32 +40,6 @@ const dayOrderOptions = [
   { value: 'total' as const, label: '按用量' },
 ]
 
-const sortedModels = computed(() =>
-  [...props.models].sort((a, b) => {
-    const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
-    if (diff !== 0n) return diff > 0n ? 1 : -1
-    return Number(BigInt(b.event_count) - BigInt(a.event_count))
-  }),
-)
-
-const sortedDays = computed(() => {
-  const list = props.days.filter((b) => b.key != null)
-  return [...list].sort((a, b) => {
-    if (dayOrder.value === 'total') {
-      const av = value(a)
-      const bv = value(b)
-      if (av == null && bv != null) return 1
-      if (av != null && bv == null) return -1
-      if (av != null && bv != null) {
-        const diff = BigInt(bv) - BigInt(av)
-        if (diff !== 0n) return diff > 0n ? 1 : -1
-      }
-    }
-    return (b.key ?? '').localeCompare(a.key ?? '')
-  })
-})
-
-const peakTotal = computed(() => value(records.value.maxDay ?? undefined))
 const exactTip = (v?: string | null) => (v == null ? undefined : number(v) + ' token')
 const shareText = (b: Bucket | null) => {
   if (!b) return ''
@@ -76,52 +50,87 @@ const shareText = (b: Bucket | null) => {
 }
 const modelLabel = (key: string | null) => key ?? '未知模型'
 
-const heatCard = ref<HTMLElement>()
-const heatScroll = ref<HTMLElement>()
-const hovered = ref<HeatmapCell>()
-const tipX = ref(0)
-const tipY = ref(0)
-const alignLeft = ref(false)
-const tipBelow = ref(false)
-const compactHeatmap = computed(() => grid.value.weeks.length < 20)
+const metricKeys = ['input_total', 'output', 'total'] as const
 
-watch(
-  [heatScroll, grid],
-  ([el]) => {
-    if (el) el.scrollLeft = el.scrollWidth
-  },
-  { flush: 'post' },
-)
-
-function inspectCell(event: Event, cell: HeatmapCell) {
-  if (cell.outOfRange) return
-  const target = event.currentTarget as HTMLElement
-  const rect = target.getBoundingClientRect()
-  const bounds = heatCard.value!.getBoundingClientRect()
-  tipX.value = rect.left + rect.width / 2 - bounds.left
-  tipBelow.value = rect.top - bounds.top < 116
-  tipY.value = tipBelow.value ? rect.bottom - bounds.top : rect.top - bounds.top
-  alignLeft.value = tipX.value > bounds.width / 2
-  hovered.value = cell
-}
-function clearTip() {
-  hovered.value = undefined
-}
-function describeCell(cell: HeatmapCell) {
-  if (!cell.bucket) return cell.date + ' 无事件'
-  const parts = [
-    '总 Token ' + tokens(value(cell.bucket)),
-    note(cell.bucket),
-    number(cell.bucket.event_count) + ' 次请求',
-  ].filter(Boolean)
-  return cell.date + ' ' + parts.join('，')
-}
-
-const resize = new ResizeObserver(clearTip)
-onMounted(() => {
-  if (heatCard.value) resize.observe(heatCard.value)
+const modelRows = computed(() => {
+  const summaryTotal = value(props.summary)
+  return [...props.models]
+    .sort((a, b) => {
+      const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
+      if (diff !== 0n) return diff > 0n ? 1 : -1
+      return Number(BigInt(b.event_count) - BigInt(a.event_count))
+    })
+    .map((b) => {
+      const total = value(b)
+      const pct = ratio(total, summaryTotal)
+      return {
+        bucket: b,
+        id: b.key ?? '~',
+        label: modelLabel(b.key),
+        events: number(b.event_count),
+        cells: metricKeys.map((m) => ({
+          key: m,
+          text: tokens(value(b, m)),
+          tip: exactTip(value(b, m)),
+          note: note(b, m),
+        })),
+        shareWidth: pct + '%',
+        shareLabel:
+          total == null || summaryTotal == null || summaryTotal === '0' ? '—' : pct.toFixed(1) + '%',
+      }
+    })
 })
-onUnmounted(() => resize.disconnect())
+
+const peakTotal = computed(() => value(records.value.maxDay ?? undefined))
+
+const dayRows = computed(() => {
+  const peak = peakTotal.value
+  const list = props.days.filter((b) => b.key != null)
+  return [...list]
+    .sort((a, b) => {
+      if (dayOrder.value === 'total') {
+        const av = value(a)
+        const bv = value(b)
+        if (av == null && bv != null) return 1
+        if (av != null && bv == null) return -1
+        if (av != null && bv != null) {
+          const diff = BigInt(bv) - BigInt(av)
+          if (diff !== 0n) return diff > 0n ? 1 : -1
+        }
+      }
+      return (b.key ?? '').localeCompare(a.key ?? '')
+    })
+    .map((b) => {
+      const total = value(b)
+      const pct = ratio(total, peak)
+      return {
+        key: b.key!,
+        events: number(b.event_count),
+        cells: metricKeys.map((m) => ({
+          key: m,
+          text: tokens(value(b, m)),
+          tip: exactTip(value(b, m)),
+          note: note(b, m),
+        })),
+        shareWidth: pct + '%',
+        shareLabel: total == null || peak == null || peak === '0' ? '—' : pct.toFixed(0) + '%',
+      }
+    })
+})
+
+const dayLimit = 90
+const showAllDays = ref(false)
+watch(
+  () => [props.start, props.end, dayOrder.value],
+  () => {
+    showAllDays.value = false
+  },
+)
+const visibleDays = computed(() =>
+  showAllDays.value || dayRows.value.length <= dayLimit
+    ? dayRows.value
+    : dayRows.value.slice(0, dayLimit),
+)
 </script>
 
 <template>
@@ -235,100 +244,16 @@ onUnmounted(() => resize.disconnect())
       </button>
     </section>
 
-    <section ref="heatCard" class="card heatmap-card" aria-label="用量热力图">
-      <div class="section-head">
-        <div class="section-title">
-          <h2>用量热力图</h2>
-          <span class="pill">活跃 {{ number(String(grid.activeDays)) }} 天</span>
-          <span class="pill" :title="exactTip(value(summary))">
-            累计 {{ tokens(value(summary)) }}
-          </span>
-        </div>
-        <div class="heat-legend" aria-hidden="true">
-          <span>少</span>
-          <i class="cell level-0"></i>
-          <i class="cell level-1"></i>
-          <i class="cell level-2"></i>
-          <i class="cell level-3"></i>
-          <i class="cell level-4"></i>
-          <span>多</span>
-        </div>
-      </div>
-      <p v-if="grid.clipped" class="clip-hint">
-        热力图展示最近 1 年（{{ grid.windowStart }} – {{ grid.windowEnd }}），极值与下方统计覆盖所选全部范围。
-      </p>
-      <div class="heatmap-wrap" :class="{ wide: compactHeatmap }">
-        <div class="weekdays" aria-hidden="true">
-          <span>一</span>
-          <span></span>
-          <span>三</span>
-          <span></span>
-          <span>五</span>
-          <span></span>
-          <span></span>
-        </div>
-        <div ref="heatScroll" class="heat-scroll" @mouseleave="clearTip" @scroll.passive="clearTip">
-          <div class="heat-board" :style="{ '--weeks': grid.weeks.length }">
-            <div class="months" aria-hidden="true">
-              <span
-                v-for="m in grid.months"
-                :key="m.week"
-                :style="{ gridColumnStart: m.week + 1 }"
-              >{{ m.label }}</span>
-            </div>
-            <div class="weeks" role="grid" aria-label="每日用量热力图">
-              <div v-for="(week, wi) in grid.weeks" :key="wi" class="week" role="row">
-                <button
-                  v-for="cell in week"
-                  :key="cell.date"
-                  type="button"
-                  class="cell"
-                  :class="[
-                    'level-' + cell.level,
-                    { out: cell.outOfRange, unknown: cell.unknown, active: hovered?.date === cell.date },
-                  ]"
-                  :disabled="cell.outOfRange"
-                  :tabindex="cell.outOfRange ? -1 : 0"
-                  :aria-label="cell.outOfRange ? undefined : describeCell(cell)"
-                  @mouseenter="inspectCell($event, cell)"
-                  @focus="inspectCell($event, cell)"
-                  @blur="clearTip"
-                  @click="!cell.outOfRange && cell.bucket && emit('drillDay', cell.date)"
-                ></button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div
-        v-if="hovered"
-        class="tip"
-        :class="{ left: alignLeft, below: tipBelow }"
-        aria-hidden="true"
-        :style="{ '--x': tipX + 'px', '--y': tipY + 'px' }"
-      >
-        <strong>{{ hovered.date }}</strong>
-        <template v-if="hovered.bucket">
-          <div>事件数<b>{{ number(hovered.bucket.event_count) }} 次</b></div>
-          <div>输入合计<b>{{ tokens(value(hovered.bucket, 'input_total')) }}</b></div>
-          <div>输出<b>{{ tokens(value(hovered.bucket, 'output')) }}</b></div>
-          <div>
-            总 Token<b>{{ tokens(value(hovered.bucket)) }}</b>
-            <small v-if="note(hovered.bucket)">{{ note(hovered.bucket) }}</small>
-          </div>
-        </template>
-        <div v-else>无事件</div>
-      </div>
-    </section>
+    <HistoryHeatmap :grid="grid" :summary="summary" @drill-day="emit('drillDay', $event)" />
 
     <section class="card section-card">
       <div class="section-head table-head">
         <div class="section-title">
           <h2>模型统计</h2>
-          <span class="pill">{{ sortedModels.length }} 个模型</span>
+          <span class="pill">{{ modelRows.length }} 个模型</span>
         </div>
       </div>
-      <div v-if="!sortedModels.length" class="blank">所选范围内没有模型记录</div>
+      <div v-if="!modelRows.length" class="blank">所选范围内没有模型记录</div>
       <div v-else class="table-scroll">
         <table aria-label="按模型统计">
           <thead>
@@ -343,35 +268,36 @@ onUnmounted(() => resize.disconnect())
             </tr>
           </thead>
           <tbody>
-            <tr v-for="b in sortedModels" :key="b.key ?? '~'" @click="emit('drillModel', b.key)">
+            <tr
+              v-for="row in modelRows"
+              :key="row.id"
+              v-memo="[row]"
+              @click="emit('drillModel', row.bucket.key)"
+            >
               <td>
                 <button
                   type="button"
                   class="link"
-                  :title="b.key ?? undefined"
-                  :aria-label="'筛选模型 · ' + modelLabel(b.key)"
+                  :title="row.bucket.key ?? undefined"
+                  :aria-label="'筛选模型 · ' + row.label"
                 >
-                  <span class="truncate">{{ modelLabel(b.key) }}</span>
+                  <span class="truncate">{{ row.label }}</span>
                 </button>
               </td>
-              <td>{{ number(b.event_count) }}</td>
+              <td>{{ row.events }}</td>
               <td
-                v-for="m in ['input_total', 'output', 'total']"
-                :key="m"
-                :class="{ sum: m === 'total' }"
-                :title="exactTip(value(b, m))"
+                v-for="cell in row.cells"
+                :key="cell.key"
+                :class="{ sum: cell.key === 'total' }"
+                :title="cell.tip"
               >
-                {{ tokens(value(b, m)) }}
-                <span v-if="note(b, m)" class="quality">{{ note(b, m) }}</span>
+                {{ cell.text }}
+                <span v-if="cell.note" class="quality">{{ cell.note }}</span>
               </td>
               <td>
                 <div class="share">
-                  <span><i :style="{ width: ratio(value(b), value(summary)) + '%' }"></i></span>
-                  {{
-                    value(b) == null || value(summary) == null || value(summary) === '0'
-                      ? '—'
-                      : ratio(value(b), value(summary)).toFixed(1) + '%'
-                  }}
+                  <span><i :style="{ width: row.shareWidth }"></i></span>
+                  {{ row.shareLabel }}
                 </div>
               </td>
               <td><ChevronRight /></td>
@@ -385,11 +311,11 @@ onUnmounted(() => resize.disconnect())
       <div class="section-head table-head">
         <div class="section-title">
           <h2>每日统计</h2>
-          <span class="pill">共 {{ sortedDays.length }} 天</span>
+          <span class="pill">共 {{ dayRows.length }} 天</span>
         </div>
         <Segments label="每日统计排序" :items="dayOrderOptions" v-model="dayOrder" />
       </div>
-      <div v-if="!sortedDays.length" class="blank">所选范围内没有每日记录</div>
+      <div v-if="!dayRows.length" class="blank">所选范围内没有每日记录</div>
       <div v-else class="table-scroll">
         <table aria-label="每天的统计数量">
           <thead>
@@ -404,36 +330,42 @@ onUnmounted(() => resize.disconnect())
             </tr>
           </thead>
           <tbody>
-            <tr v-for="b in sortedDays" :key="b.key!" @click="emit('drillDay', b.key!)">
+            <tr
+              v-for="row in visibleDays"
+              :key="row.key"
+              v-memo="[row]"
+              @click="emit('drillDay', row.key)"
+            >
               <td>
-                <button type="button" class="link" :aria-label="'查看明细 · ' + b.key">
-                  {{ b.key }}
+                <button type="button" class="link" :aria-label="'查看明细 · ' + row.key">
+                  {{ row.key }}
                 </button>
               </td>
-              <td>{{ number(b.event_count) }}</td>
+              <td>{{ row.events }}</td>
               <td
-                v-for="m in ['input_total', 'output', 'total']"
-                :key="m"
-                :class="{ sum: m === 'total' }"
-                :title="exactTip(value(b, m))"
+                v-for="cell in row.cells"
+                :key="cell.key"
+                :class="{ sum: cell.key === 'total' }"
+                :title="cell.tip"
               >
-                {{ tokens(value(b, m)) }}
-                <span v-if="note(b, m)" class="quality">{{ note(b, m) }}</span>
+                {{ cell.text }}
+                <span v-if="cell.note" class="quality">{{ cell.note }}</span>
               </td>
               <td>
                 <div class="share">
-                  <span><i :style="{ width: ratio(value(b), peakTotal) + '%' }"></i></span>
-                  {{
-                    value(b) == null || peakTotal == null || peakTotal === '0'
-                      ? '—'
-                      : ratio(value(b), peakTotal).toFixed(0) + '%'
-                  }}
+                  <span><i :style="{ width: row.shareWidth }"></i></span>
+                  {{ row.shareLabel }}
                 </div>
               </td>
               <td><ChevronRight /></td>
             </tr>
           </tbody>
         </table>
+      </div>
+      <div v-if="!showAllDays && dayRows.length > dayLimit" class="expand-bar">
+        <button type="button" class="link" @click="showAllDays = true">
+          展开全部 {{ dayRows.length }} 天（还有 {{ dayRows.length - dayLimit }} 天）
+        </button>
       </div>
     </section>
   </div>
@@ -522,10 +454,6 @@ onUnmounted(() => resize.disconnect())
   color: var(--amber);
   font-weight: 400;
 }
-.heatmap-card {
-  position: relative;
-  padding: var(--space) var(--inset);
-}
 .section-head {
   display: flex;
   align-items: center;
@@ -546,156 +474,6 @@ onUnmounted(() => resize.disconnect())
   border-radius: var(--pill);
   padding: 2px 9px;
 }
-.heat-legend {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--caption);
-  color: var(--muted);
-}
-.heat-legend .cell {
-  width: 11px;
-  height: 11px;
-  pointer-events: none;
-}
-.clip-hint {
-  margin-top: 6px;
-  color: var(--muted);
-}
-.heatmap-wrap {
-  --heat-gap: clamp(3px, 0.3vw, 5px);
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: stretch;
-  gap: 8px;
-  margin-top: 12px;
-}
-.weekdays {
-  display: grid;
-  grid-template-rows: repeat(7, 1fr);
-  align-items: center;
-  gap: var(--heat-gap);
-  padding: 20px 0 2px;
-  font-size: 0.6875rem;
-  line-height: 1;
-  color: var(--tertiary);
-  flex: none;
-}
-.heat-scroll {
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding-bottom: 2px;
-}
-.heat-board {
-  width: 100%;
-  min-width: calc(var(--weeks) * 11px);
-}
-.months {
-  display: grid;
-  grid-template-columns: repeat(var(--weeks), minmax(8px, 1fr));
-  gap: var(--heat-gap);
-  height: 14px;
-  margin-bottom: 6px;
-  font-size: 0.6875rem;
-  line-height: 14px;
-  color: var(--tertiary);
-  white-space: nowrap;
-}
-.weeks {
-  display: grid;
-  grid-template-columns: repeat(var(--weeks), minmax(8px, 1fr));
-  gap: var(--heat-gap);
-  width: 100%;
-}
-.week {
-  display: grid;
-  grid-template-rows: repeat(7, 1fr);
-  gap: var(--heat-gap);
-  min-width: 0;
-}
-.cell {
-  width: 100%;
-  height: auto;
-  aspect-ratio: 1;
-  max-height: 24px;
-  min-width: 8px;
-  min-height: 8px;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: var(--heat-0);
-  transition: transform 120ms var(--ease-apple), outline-color 120ms ease;
-}
-.heatmap-wrap.wide .cell {
-  aspect-ratio: auto;
-  height: 20px;
-  border-radius: 5px;
-}
-.cell.level-0 { background: var(--heat-0); }
-.cell.level-1 { background: var(--heat-1); }
-.cell.level-2 { background: var(--heat-2); }
-.cell.level-3 { background: var(--heat-3); }
-.cell.level-4 { background: var(--heat-4); }
-.cell.unknown {
-  background: repeating-linear-gradient(135deg, var(--heat-0) 0 3px, var(--heat-2) 3px 5px);
-}
-.cell.out {
-  visibility: hidden;
-  pointer-events: none;
-}
-button.cell:enabled:hover,
-button.cell.active {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 1px;
-}
-.tip {
-  --width: min(256px, 100% - 24px);
-  position: absolute;
-  top: max(10px, calc(var(--y) - 10px));
-  transform: translateY(-100%);
-  width: var(--width);
-  left: clamp(12px, calc(var(--x) + 14px), calc(100% - var(--width) - 12px));
-  padding: 10px 12px;
-  color: var(--text);
-  border: 1px solid var(--edge);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
-  box-shadow: var(--float-shadow);
-  border-radius: 12px;
-  font-size: var(--caption);
-  pointer-events: none;
-  z-index: 5;
-}
-.tip.below {
-  top: calc(var(--y) + 10px);
-  transform: none;
-}
-.tip.left {
-  left: clamp(12px, calc(var(--x) - var(--width) - 14px), calc(100% - var(--width) - 12px));
-}
-.tip div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0 6px;
-  margin-top: 3px;
-  color: var(--muted);
-}
-.tip b {
-  color: var(--text);
-  font-weight: 500;
-}
-.tip div:last-child b {
-  font-weight: 650;
-}
-.tip small {
-  text-align: right;
-  width: 100%;
-  font-size: inherit;
-  color: var(--amber);
-}
 .section-card {
   padding-block: var(--space) 6px;
 }
@@ -704,6 +482,12 @@ button.cell.active {
 }
 .table-scroll {
   overflow: auto;
+}
+.expand-bar {
+  display: flex;
+  justify-content: center;
+  padding: 8px var(--inset) 6px;
+  border-top: 1px solid var(--rule);
 }
 table {
   width: 100%;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { day, note, tokens, ratio, scale, series, value, type Bucket } from './data'
+import { day, flexWeight, note, tokens, ratio, scale, series, value, type Bucket } from './data'
 
 const props = defineProps<{ rows: Bucket[]; start: string; end: string; today: boolean }>()
 const bars = computed(() => series(props.rows, props.start, props.end))
@@ -25,8 +25,9 @@ watch(
   { flush: 'post' },
 )
 const hover = ref<number>()
-const offset = ref(0)
+const tipX = ref(12)
 const alignLeft = ref(false)
+let chartBounds: DOMRect | null = null
 const detail = computed(() => hover.value == null ? undefined : bars.value[hover.value])
 const totals = [
   { key: 'input_total', label: '输入合计' },
@@ -40,6 +41,9 @@ function describe(date: string, b?: Bucket) {
   )
   return date + ' ' + values.join('，')
 }
+function refreshBounds() {
+  chartBounds = chart.value?.getBoundingClientRect() ?? null
+}
 function inspect(event: Event, index: number) {
   const slot = event.currentTarget as HTMLElement
   if (event.type === 'focus') focusIndex.value = index
@@ -48,9 +52,15 @@ function inspect(event: Event, index: number) {
 }
 function positionTip(slot: HTMLElement) {
   const rect = slot.getBoundingClientRect()
-  const bounds = chart.value!.getBoundingClientRect()
-  offset.value = rect.left + rect.width / 2 - bounds.left
-  alignLeft.value = offset.value > bounds.width / 2
+  const bounds = chartBounds ?? chart.value!.getBoundingClientRect()
+  chartBounds = bounds
+  const anchorX = rect.left + rect.width / 2 - bounds.left
+  const leftSide = anchorX > bounds.width / 2
+  const tipWidth = Math.min(282, Math.max(0, bounds.width - 24))
+  const rawX = leftSide ? anchorX - tipWidth - 34 : anchorX + 34
+  const maxX = Math.max(12, bounds.width - tipWidth - 12)
+  alignLeft.value = leftSide
+  tipX.value = Math.min(maxX, Math.max(12, rawX))
 }
 function clearPointer() {
   // 键盘切到边缘柱时也会触发滚动，详情跟随焦点保留。
@@ -67,8 +77,14 @@ function clearPointer() {
   }
   hover.value = undefined
 }
-const resize = new ResizeObserver(clearPointer)
-onMounted(() => resize.observe(chart.value!))
+const resize = new ResizeObserver(() => {
+  chartBounds = null
+  clearPointer()
+})
+onMounted(() => {
+  resize.observe(chart.value!)
+  refreshBounds()
+})
 onUnmounted(() => resize.disconnect())
 function move(event: KeyboardEvent, index: number) {
   const last = bars.value.length - 1
@@ -109,6 +125,7 @@ function move(event: KeyboardEvent, index: number) {
         ref="track"
         class="track"
         :style="{ '--plot-width': bars.length * 11 + 'px' }"
+        @mouseenter="refreshBounds"
         @mouseleave="clearPointer"
         @scroll.passive="clearPointer"
       >
@@ -145,12 +162,12 @@ function move(event: KeyboardEvent, index: number) {
                 <i
                   v-if="value(bucket, 'output') !== '0'"
                   class="outgoing"
-                  :style="{ flexGrow: value(bucket, 'output') ?? 0 }"
+                  :style="{ flexGrow: flexWeight(value(bucket, 'output'), value(bucket)) }"
                 ></i>
                 <i
                   v-if="value(bucket, 'input_total') !== '0'"
                   class="incoming"
-                  :style="{ flexGrow: value(bucket, 'input_total') ?? 0 }"
+                  :style="{ flexGrow: flexWeight(value(bucket, 'input_total'), value(bucket)) }"
                 ></i>
               </template>
             </div>
@@ -167,7 +184,7 @@ function move(event: KeyboardEvent, index: number) {
       class="tip"
       :class="{ left: alignLeft }"
       aria-hidden="true"
-      :style="{ '--x': offset + 'px' }"
+      :style="{ '--tx': tipX + 'px' }"
     >
       <strong>{{ detail.date }}</strong>
       <template v-if="detail.bucket">
@@ -331,26 +348,24 @@ function move(event: KeyboardEvent, index: number) {
   --width: min(282px, 100% - 24px);
   position: absolute;
   top: 50%;
-  transform: translateY(-50%);
+  left: 0;
+  transform: translate3d(var(--tx), -50%, 0);
   width: var(--width);
-  left: clamp(12px, var(--x) + 34px, 100% - var(--width) - 12px);
   padding: 12px 14px;
   color: var(--text);
   border: 1px solid var(--edge);
   background: var(--glass);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   box-shadow: var(--float-shadow);
   border-radius: 14px;
   font-size: var(--caption);
   pointer-events: none;
+  will-change: transform;
   animation: reveal 200ms var(--ease-apple);
 }
 @keyframes reveal {
-  from { transform: translateY(-46%) scale(0.97); opacity: 0; }
-}
-.tip.left {
-  left: clamp(12px, var(--x) - var(--width) - 34px, 100% - var(--width) - 12px);
+  from { transform: translate3d(var(--tx), -46%, 0) scale(0.97); opacity: 0; }
 }
 .tip div {
   display: flex;

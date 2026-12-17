@@ -83,6 +83,7 @@ const status = ref<Status>(),
   recent = ref<Page>()
 const committed = ref('0')
 const loading = ref(true),
+  refreshing = ref(false),
   scanning = ref(false),
   showScan = ref(false),
   warning = ref(''),
@@ -90,21 +91,23 @@ const loading = ref(true),
 const group = ref('agent'),
   names: Record<string, string> = { agent: 'Agent', model: '模型', project: '项目' }
 const filters = ref({ agent: '', project: '', model: '' })
-const start = ref(day()),
-  end = ref(day()),
+const today = ref(day())
+const start = ref(today.value),
+  end = ref(today.value),
   span = ref(1),
   historySpan = ref(365)
 const hasDateFilters = computed(() => page.value === 0 || page.value === 3)
 const isHistory = computed(() => page.value === 2)
 const hasFilters = computed(() => hasDateFilters.value || isHistory.value)
 const historyStart = computed(() =>
-  historySpan.value ? day(1 - historySpan.value) : '1970-01-01',
+  historySpan.value ? day(1 - historySpan.value, today.value) : '1970-01-01',
 )
-const historyEnd = computed(() => day())
+const historyEnd = computed(() => today.value)
 const invalidRange = computed(
   () => hasDateFilters.value && (!start.value || !end.value || start.value > end.value),
 )
 const cursor = ref(''),
+  loadedCursor = ref(''),
   previous = ref<string[]>([])
 const active = computed(() => status.value?.agents.filter((a) => a.enabled) ?? [])
 const agentOptions = computed(() => [
@@ -168,9 +171,11 @@ const errorText = (err: unknown) => {
   return e?.code ? e.message + ' · ' + e.code : '无法连接本地服务'
 }
 let generation = 0,
+  groupGeneration = 0,
   scanPending = false,
   timer = 0,
-  msgTimer = 0
+  msgTimer = 0,
+  lastPollAt = Date.now()
 function flash(msg: string) {
   notice.value = msg
   clearTimeout(msgTimer)
@@ -179,9 +184,19 @@ function flash(msg: string) {
 function range(n: number) {
   span.value = n
   if (n) {
-    start.value = day(1 - n)
-    end.value = day()
+    start.value = day(1 - n, today.value)
+    end.value = today.value
   }
+}
+function syncToday() {
+  const nowDay = day()
+  if (nowDay === today.value) return false
+  today.value = nowDay
+  if (span.value > 0 && end.value !== nowDay) {
+    start.value = day(1 - span.value, nowDay)
+    end.value = nowDay
+  }
+  return true
 }
 function resetPage() {
   previous.value = []
@@ -229,12 +244,49 @@ async function loadProjects() {
   }
 }
 
+function hasCurrentData() {
+  if (page.value === 0) return Boolean(summary.value && daily.value)
+  if (page.value === 2) return Boolean(historyDaily.value && historyProjects.value && historyModels.value)
+  if (page.value === 3) return Boolean(recent.value)
+  return Boolean(status.value)
+}
+
+async function refreshGroup() {
+  if (page.value !== 0 || invalidRange.value) return
+  const gGen = ++groupGeneration
+  const gen = generation
+  const f = {
+    ...filters.value,
+    from: start.value,
+    to: day(1, end.value),
+    group_by: group.value,
+    cursor: '',
+    limit: 50,
+    tz_offset_minutes: tzOffset(),
+  }
+  try {
+    const a = await props.api.call<Summary>('overview', { filter: f })
+    if (gGen !== groupGeneration || gen !== generation) return
+    loadedGroup.value = f.group_by
+    summary.value = a
+    if (f.group_by === 'model' && !f.model) {
+      modelCatalog.value = a.groups
+    }
+    queryError.value = ''
+  } catch (err) {
+    if (gGen === groupGeneration && gen === generation) queryError.value = errorText(err)
+  }
+}
+
 async function refresh() {
   const gen = ++generation
+  groupGeneration++
   if (invalidRange.value) {
     loading.value = false
+    refreshing.value = false
     return
   }
+  refreshing.value = true
   const offset = tzOffset()
   const f = {
     ...filters.value,
@@ -246,12 +298,10 @@ async function refresh() {
     tz_offset_minutes: offset,
   }
   try {
-    const st = await props.api.call<Status>('status')
-    if (gen !== generation) return
-    status.value = st
     if (page.value === 0) {
       const reuseModel = f.group_by === 'model' && !f.model
-      const [a, b, m] = await Promise.all([
+      const [st, a, b, m] = await Promise.all([
+        props.api.call<Status>('status'),
         props.api.call<Summary>('overview', { filter: f }),
         props.api.call<Summary>('overview', {
           filter: { ...f, from: trendStart.value, group_by: 'day' },
@@ -261,6 +311,7 @@ async function refresh() {
           : props.api.call<Summary>('overview', { filter: { ...f, model: '', group_by: 'model' } }),
       ])
       if (gen !== generation) return
+      status.value = st
       loadedGroup.value = f.group_by
       summary.value = a
       daily.value = b
@@ -274,7 +325,8 @@ async function refresh() {
         limit: 50,
         tz_offset_minutes: offset,
       }
-      const [hd, hp, hm, allModels] = await Promise.all([
+      const [st, hd, hp, hm, allModels] = await Promise.all([
+        props.api.call<Status>('status'),
         props.api.call<Summary>('overview', { filter: { ...hf, group_by: 'day' } }),
         props.api.call<Summary>('overview', { filter: { ...hf, group_by: 'project' } }),
         props.api.call<Summary>('overview', { filter: { ...hf, group_by: 'model' } }),
@@ -283,24 +335,35 @@ async function refresh() {
           : Promise.resolve(undefined),
       ])
       if (gen !== generation) return
+      status.value = st
       historyDaily.value = hd
       historyProjects.value = hp
       historyModels.value = hm
       modelCatalog.value = (hf.model ? allModels! : hm).groups
     } else if (page.value === 3) {
-      const [p, m] = await Promise.all([
+      const [st, p, m] = await Promise.all([
+        props.api.call<Status>('status'),
         props.api.call<Page>('recent', { filter: { ...f, group_by: '' } }),
         props.api.call<Summary>('overview', { filter: { ...f, model: '', group_by: 'model' } }),
       ])
       if (gen !== generation) return
+      status.value = st
+      loadedCursor.value = f.cursor
       recent.value = p
       modelCatalog.value = m.groups
+    } else {
+      const st = await props.api.call<Status>('status')
+      if (gen !== generation) return
+      status.value = st
     }
     queryError.value = ''
   } catch (err) {
     if (gen === generation) queryError.value = errorText(err)
   } finally {
-    if (gen === generation) loading.value = false
+    if (gen === generation) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 async function cancelScan() {
@@ -329,14 +392,18 @@ async function scan(id = '', replay = false, auto = false) {
     }
   }, 750)
   if (!auto) warning.value = ''
+  let inserted = 0n
+  let scanFailed = false
+  const prevCoverage = status.value?.coverage
   try {
     const r = await props.api.call<{ results: { inserted: string }[] }>('rescan', {
       agent_id: id,
       replay,
     })
-    if (!auto)
-      flash('扫描完成，新增 ' + r.results.reduce((n, x) => n + BigInt(x.inserted), 0n) + ' 条事件')
+    inserted = r.results.reduce((n, x) => n + BigInt(x.inserted), 0n)
+    if (!auto) flash('扫描完成，新增 ' + inserted + ' 条事件')
   } catch (e) {
+    scanFailed = true
     const code = (e as { code?: string })?.code
     if (code === 'CANCELLED') flash('已停止扫描，已提交的记录将保留')
     else if (code === 'PARTIAL_SCAN') {
@@ -348,7 +415,20 @@ async function scan(id = '', replay = false, auto = false) {
     clearTimeout(delay)
     showScan.value = false
     scanning.value = false
-    await Promise.all([refresh(), loadProjects()])
+    lastPollAt = Date.now()
+    if (auto && inserted === 0n && !scanFailed && hasCurrentData()) {
+      // 后台空扫无新增时只轻量同步状态，不重复重绘图表和遍历项目目录。
+      try {
+        const st = await props.api.call<Status>('status')
+        const changedCoverage = prevCoverage !== st.coverage
+        status.value = st
+        if (changedCoverage) await refresh()
+      } catch {
+        // 下次周期再同步，不打断当前查看。
+      }
+    } else {
+      await Promise.all([refresh(), loadProjects()])
+    }
     if (scanPending) {
       scanPending = false
       void scan()
@@ -357,20 +437,42 @@ async function scan(id = '', replay = false, auto = false) {
 }
 function schedule() {
   clearTimeout(timer)
+  if (document.hidden) return
   timer = window.setTimeout(
     async () => {
-      if (span.value > 0 && end.value !== day()) range(span.value)
+      if (document.hidden) return
+      const rolled = syncToday()
       if (enabled.value) await scan('', false, true)
-      else await refresh()
+      else if (!rolled) await refresh()
       schedule()
     },
     Number(status.value?.scan_interval_seconds ?? 30) * 1000,
   )
 }
-async function changed(id?: string) {
-  await Promise.all([refresh(), loadProjects()])
+function onVisibility() {
+  if (document.hidden) {
+    clearTimeout(timer)
+    return
+  }
+  const rolled = syncToday()
+  const intervalMs = Number(status.value?.scan_interval_seconds ?? 30) * 1000
+  if (Date.now() - lastPollAt >= intervalMs || rolled) {
+    lastPollAt = Date.now()
+    if (enabled.value) void scan('', false, true).then(schedule)
+    else void refresh().then(schedule)
+  } else {
+    schedule()
+  }
+}
+async function changed(id?: string, reloadProjects = true) {
+  if (id) {
+    await scan(id)
+    schedule()
+    return
+  }
+  if (reloadProjects) await Promise.all([refresh(), loadProjects()])
+  else await refresh()
   schedule()
-  if (id) await scan(id)
 }
 // 在 Wails 处理系统右键菜单之前选中单元格，保留用户已有的局部选区。
 function selectCell(event: MouseEvent) {
@@ -407,22 +509,17 @@ function shortcut(event: KeyboardEvent) {
 
 watch([start, end, filters, page], resetPage)
 watch(page, () => content.value?.scrollTo(0, 0))
-watch(group, refresh)
+watch(group, refreshGroup)
 watch([page, start, end, span, historySpan, filters, cursor], () => {
   warning.value = ''
   queryError.value = ''
-  loading.value = true
-  recent.value = undefined
-  summary.value = undefined
-  daily.value = undefined
-  historyDaily.value = undefined
-  historyProjects.value = undefined
-  historyModels.value = undefined
+  loading.value = !hasCurrentData()
   void refresh()
 })
 onMounted(async () => {
   window.addEventListener('keydown', shortcut)
   system.addEventListener('change', themeChanged)
+  document.addEventListener('visibilitychange', onVisibility)
   await Promise.all([refresh(), loadProjects()])
   if (enabled.value) void scan('', false, true)
   schedule()
@@ -432,6 +529,7 @@ onUnmounted(() => {
   clearTimeout(msgTimer)
   window.removeEventListener('keydown', shortcut)
   system.removeEventListener('change', themeChanged)
+  document.removeEventListener('visibilitychange', onVisibility)
 })
 </script>
 
@@ -563,7 +661,7 @@ onUnmounted(() => {
         class="content"
         :class="{ history: page === 3 }"
         :aria-label="pages[page]"
-        :aria-busy="loading"
+        :aria-busy="loading || refreshing"
         @contextmenu="selectCell"
       >
         <template v-if="page === 0">
@@ -619,7 +717,7 @@ onUnmounted(() => {
           </div>
           <HistoryTable
             v-if="recent?.rows.length"
-            :key="cursor"
+            :key="loadedCursor"
             :rows="recent.rows"
             :agents="status?.agents ?? []"
             :project-paths="projectPaths"
@@ -629,11 +727,11 @@ onUnmounted(() => {
           <div class="pagination">
             <span class="grow">仅保留最近 30 天的明细</span>
             <span v-if="recent">本页 {{ recent.rows.length }} 条</span>
-            <button @click="back" :disabled="!previous.length || loading">
+            <button @click="back" :disabled="!previous.length || loading || refreshing">
               <ChevronLeft />上一页
             </button>
             <span>第 {{ previous.length + 1 }} 页</span>
-            <button @click="next" :disabled="!recent?.next_cursor || loading">
+            <button @click="next" :disabled="!recent?.next_cursor || loading || refreshing">
               下一页<ChevronRight />
             </button>
           </div>

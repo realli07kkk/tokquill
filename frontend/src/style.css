@@ -23,10 +23,12 @@ body {
   height: 100vh;
   color: var(--text);
   accent-color: var(--accent);
-  transition: grid-template-columns 200ms var(--ease-apple);
 }
 .shell.collapsed {
-  grid-template-columns: 78px minmax(0, 1fr);
+  grid-template-columns: 92px minmax(0, 1fr);
+}
+.shell.mac.collapsed {
+  grid-template-columns: 96px minmax(0, 1fr);
 }
 input, code, .selectable, td:not(:has(button)) {
   -webkit-user-select: text;
@@ -262,9 +264,12 @@ nav button:active {
   display: none;
 }
 .shell.collapsed .activity {
-  inset: auto auto 16px 96px;
+  inset: auto auto 16px 108px;
   width: max-content;
   z-index: 5;
+}
+.shell.mac.collapsed .activity {
+  left: 112px;
 }
 .shell.collapsed .sidebar-footer {
   flex-direction: column-reverse;
@@ -368,6 +373,7 @@ header {
   overflow: auto;
   padding: 6px var(--gutter) var(--space);
   overscroll-behavior: contain;
+  contain: layout style;
 }
 .blank {
   justify-content: center;
@@ -437,8 +443,11 @@ main > .alert {
 }
 @media (max-width: 920px) {
   .shell {
-    grid-template-columns: 78px minmax(0, 1fr);
+    grid-template-columns: 92px minmax(0, 1fr);
     --gutter: 16px;
+  }
+  .shell.mac {
+    grid-template-columns: 96px minmax(0, 1fr);
   }
   .sidebar-toggle {
     display: none;
@@ -453,9 +462,12 @@ main > .alert {
     display: none;
   }
   .activity {
-    inset: auto auto 16px 96px;
+    inset: auto auto 16px 108px;
     width: max-content;
     z-index: 5;
+  }
+  .shell.mac .activity {
+    left: 112px;
   }
   .sidebar-footer {
     flex-direction: column-reverse;
