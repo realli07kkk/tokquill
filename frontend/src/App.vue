@@ -3,10 +3,13 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   ChartNoAxesColumn,
   Blocks,
-  History,
+  CalendarDays,
+  List,
   Settings2,
   Moon,
   Sun,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   ShieldCheck,
   ChevronRight,
@@ -22,7 +25,9 @@ import {
   day,
   number,
   time,
+  tzOffset,
   project,
+  value,
   type Backend,
   type Status,
   type Summary,
@@ -30,27 +35,35 @@ import {
   type Bucket,
 } from './data'
 import Overview from './Overview.vue'
+import HistoryStats from './HistoryStats.vue'
 import Segments from './Segments.vue'
 import Manage from './Manage.vue'
 import HistoryTable from './HistoryTable.vue'
-import AgentFilter from './AgentFilter.vue'
+import SelectFilter from './SelectFilter.vue'
 import appIcon from '../../build/icon.svg'
 import './style.css'
 
 const props = defineProps<{ api: Backend }>()
-const pages = ['总览', 'Agent', '历史', '设置']
-const icons = [ChartNoAxesColumn, Blocks, History, Settings2]
+const pages = ['总览', 'Agent', '历史', '明细', '设置']
+const icons = [ChartNoAxesColumn, Blocks, CalendarDays, List, Settings2]
 const ranges = [
   { value: 1, label: '今日' },
   { value: 7, label: '近 7 天' },
   { value: 30, label: '近 30 天' },
   { value: 0, label: '自定义' },
 ]
+const historyRanges = [
+  { value: 30, label: '近 30 天' },
+  { value: 90, label: '近 90 天' },
+  { value: 365, label: '近 1 年' },
+  { value: 0, label: '全部' },
+]
 const mac = /Mac/.test(navigator.platform)
 const mod = mac ? '⌘' : 'Ctrl+'
 const content = ref<HTMLElement>()
 const page = ref(0),
-  mode = ref(localStorage.getItem('theme') ?? 'auto')
+  mode = ref(localStorage.getItem('theme') ?? 'auto'),
+  collapsed = ref(localStorage.getItem('sidebar') === 'collapsed')
 const system = matchMedia('(prefers-color-scheme: dark)')
 const prefersDark = ref(system.matches)
 function themeChanged() {
@@ -58,9 +71,15 @@ function themeChanged() {
 }
 const dark = computed(() => mode.value === 'dark' || (mode.value === 'auto' && prefersDark.value))
 watch(mode, (x) => localStorage.setItem('theme', x))
+watch(collapsed, (x) => localStorage.setItem('sidebar', x ? 'collapsed' : 'expanded'))
 const status = ref<Status>(),
   summary = ref<Summary>(),
   daily = ref<Summary>(),
+  historyDaily = ref<Summary>(),
+  historyProjects = ref<Summary>(),
+  historyModels = ref<Summary>(),
+  modelCatalog = ref<Bucket[]>([]),
+  projectPaths = ref<Record<string, string>>({}),
   recent = ref<Page>()
 const committed = ref('0')
 const loading = ref(true),
@@ -73,14 +92,46 @@ const group = ref('agent'),
 const filters = ref({ agent: '', project: '', model: '' })
 const start = ref(day()),
   end = ref(day()),
-  span = ref(1)
-const hasFilters = computed(() => page.value === 0 || page.value === 2)
+  span = ref(1),
+  historySpan = ref(365)
+const hasDateFilters = computed(() => page.value === 0 || page.value === 3)
+const isHistory = computed(() => page.value === 2)
+const hasFilters = computed(() => hasDateFilters.value || isHistory.value)
+const historyStart = computed(() =>
+  historySpan.value ? day(1 - historySpan.value) : '1970-01-01',
+)
+const historyEnd = computed(() => day())
 const invalidRange = computed(
-  () => hasFilters.value && (!start.value || !end.value || start.value > end.value),
+  () => hasDateFilters.value && (!start.value || !end.value || start.value > end.value),
 )
 const cursor = ref(''),
   previous = ref<string[]>([])
 const active = computed(() => status.value?.agents.filter((a) => a.enabled) ?? [])
+const agentOptions = computed(() => [
+  { value: '', label: '全部 Agent' },
+  ...(status.value?.agents.map((a) => ({ value: a.agent_id, label: a.name })) ?? []),
+])
+const modelOptions = computed(() => {
+  const list = [...modelCatalog.value]
+    .sort((a, b) => {
+      const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
+      if (diff !== 0n) return diff > 0n ? 1 : -1
+      return (a.key ?? '~').localeCompare(b.key ?? '~')
+    })
+    .map((b) => ({ value: b.key ?? '~', label: b.key ?? '未知模型' }))
+  if (filters.value.model && !list.some((item) => item.value === filters.value.model)) {
+    list.push({
+      value: filters.value.model,
+      label: filters.value.model === '~' ? '未知模型' : filters.value.model,
+    })
+  }
+  return [{ value: '', label: '全部模型' }, ...list]
+})
+const overviewModels = computed(() =>
+  filters.value.model
+    ? modelCatalog.value.filter((b) => (b.key ?? '~') === filters.value.model)
+    : modelCatalog.value,
+)
 const last = computed(() =>
   Math.max(0, ...(status.value?.scans.map((r) => Number(r.last_success_ms)) ?? [])),
 )
@@ -88,14 +139,14 @@ const label = (k: string | null, by: string) =>
   by === 'agent'
     ? (status.value?.agents.find((a) => a.agent_id === k)?.name ?? k)
     : by === 'project'
-      ? project(k)
+      ? project(k, projectPaths.value)
       : k || '未知模型'
 const loadedGroup = ref(group.value)
 const trendStart = computed(() => (span.value === 1 ? day(-6, end.value) : start.value))
 const enabled = computed(() => active.value.some((a) => a.authorized))
 const scanStatus = computed(() => {
   if (!status.value) return ''
-  const state = last.value ? '上次成功扫描 ' + time(String(last.value)) + ' UTC' : '等待扫描'
+  const state = last.value ? '上次成功扫描 ' + time(String(last.value)) : '等待扫描'
   return active.value.length ? active.value.length + ' 个来源已启用 · ' + state : '尚未启用来源'
 })
 const empty = computed(() => summary.value?.event_count === '0')
@@ -138,7 +189,25 @@ function resetPage() {
 }
 function drill(b: Bucket) {
   filters.value = { ...filters.value, [group.value]: b.key ?? '~' }
-  page.value = 2
+  page.value = 3
+}
+function drillOverviewModel(b: Bucket) {
+  filters.value = { ...filters.value, model: b.key ?? '~' }
+  page.value = 3
+}
+function drillHistoryDay(date: string) {
+  span.value = 0
+  start.value = date
+  end.value = date
+  page.value = 3
+}
+function drillHistoryProject(key: string | null) {
+  if (span.value === 1) range(30)
+  filters.value = { ...filters.value, project: key ?? '~' }
+  page.value = 3
+}
+function drillHistoryModel(key: string | null) {
+  filters.value = { ...filters.value, model: key ?? '~' }
 }
 function clear(k: string) {
   filters.value = { ...filters.value, [k]: '' }
@@ -152,39 +221,80 @@ function back() {
   cursor.value = previous.value.pop() ?? ''
 }
 
+async function loadProjects() {
+  try {
+    projectPaths.value = await props.api.call<Record<string, string>>('projects')
+  } catch {
+    // 目录映射为纯展示增强，失败时回退到摘要前缀，不阻断统计查询。
+  }
+}
+
 async function refresh() {
   const gen = ++generation
   if (invalidRange.value) {
     loading.value = false
     return
   }
+  const offset = tzOffset()
   const f = {
     ...filters.value,
     from: start.value,
-    to: hasFilters.value ? day(1, end.value) : '',
+    to: hasDateFilters.value ? day(1, end.value) : '',
     group_by: group.value,
     cursor: cursor.value,
     limit: 50,
+    tz_offset_minutes: offset,
   }
   try {
     const st = await props.api.call<Status>('status')
     if (gen !== generation) return
     status.value = st
     if (page.value === 0) {
-      const [a, b] = await Promise.all([
+      const reuseModel = f.group_by === 'model' && !f.model
+      const [a, b, m] = await Promise.all([
         props.api.call<Summary>('overview', { filter: f }),
         props.api.call<Summary>('overview', {
           filter: { ...f, from: trendStart.value, group_by: 'day' },
         }),
+        reuseModel
+          ? Promise.resolve(undefined)
+          : props.api.call<Summary>('overview', { filter: { ...f, model: '', group_by: 'model' } }),
       ])
       if (gen !== generation) return
       loadedGroup.value = f.group_by
       summary.value = a
       daily.value = b
+      modelCatalog.value = (reuseModel ? a : m!).groups
     } else if (page.value === 2) {
-      const p = await props.api.call<Page>('recent', { filter: { ...f, group_by: '' } })
+      const hf = {
+        ...filters.value,
+        from: historyStart.value,
+        to: day(1, historyEnd.value),
+        cursor: '',
+        limit: 50,
+        tz_offset_minutes: offset,
+      }
+      const [hd, hp, hm, allModels] = await Promise.all([
+        props.api.call<Summary>('overview', { filter: { ...hf, group_by: 'day' } }),
+        props.api.call<Summary>('overview', { filter: { ...hf, group_by: 'project' } }),
+        props.api.call<Summary>('overview', { filter: { ...hf, group_by: 'model' } }),
+        hf.model
+          ? props.api.call<Summary>('overview', { filter: { ...hf, model: '', group_by: 'model' } })
+          : Promise.resolve(undefined),
+      ])
+      if (gen !== generation) return
+      historyDaily.value = hd
+      historyProjects.value = hp
+      historyModels.value = hm
+      modelCatalog.value = (hf.model ? allModels! : hm).groups
+    } else if (page.value === 3) {
+      const [p, m] = await Promise.all([
+        props.api.call<Page>('recent', { filter: { ...f, group_by: '' } }),
+        props.api.call<Summary>('overview', { filter: { ...f, model: '', group_by: 'model' } }),
+      ])
       if (gen !== generation) return
       recent.value = p
+      modelCatalog.value = m.groups
     }
     queryError.value = ''
   } catch (err) {
@@ -230,7 +340,7 @@ async function scan(id = '', replay = false, auto = false) {
     const code = (e as { code?: string })?.code
     if (code === 'CANCELLED') flash('已停止扫描，已提交的记录将保留')
     else if (code === 'PARTIAL_SCAN') {
-      // 刷新后由覆盖提示和来源行解释缺口，避免自动扫描反复弹出相同错误。
+      // 刷新后由来源行解释缺口，避免自动扫描反复弹出相同错误。
       if (!auto) flash('扫描未全部完成，请查看来源状态')
     } else warning.value = errorText(e)
   } finally {
@@ -238,7 +348,7 @@ async function scan(id = '', replay = false, auto = false) {
     clearTimeout(delay)
     showScan.value = false
     scanning.value = false
-    await refresh()
+    await Promise.all([refresh(), loadProjects()])
     if (scanPending) {
       scanPending = false
       void scan()
@@ -258,7 +368,7 @@ function schedule() {
   )
 }
 async function changed(id?: string) {
-  await refresh()
+  await Promise.all([refresh(), loadProjects()])
   schedule()
   if (id) await scan(id)
 }
@@ -284,11 +394,13 @@ function shortcut(event: KeyboardEvent) {
     return
   }
   if (event.altKey || event.shiftKey || !(mod === '⌘' ? event.metaKey : event.ctrlKey)) return
-  if (/^[1-4]$/.test(event.key) || event.key === ',') {
-    page.value = event.key === ',' ? 3 : Number(event.key) - 1
+  if (/^[1-5]$/.test(event.key) || event.key === ',') {
+    page.value = event.key === ',' ? 4 : Number(event.key) - 1
     document.querySelector<HTMLButtonElement>(`nav button[data-page="${page.value}"]`)?.focus()
   } else if (event.key.toLowerCase() === 'r') {
     if (!event.repeat && enabled.value && !scanning.value) void scan()
+  } else if (event.key.toLowerCase() === 'b') {
+    if (!event.repeat) collapsed.value = !collapsed.value
   } else return
   event.preventDefault()
 }
@@ -296,19 +408,22 @@ function shortcut(event: KeyboardEvent) {
 watch([start, end, filters, page], resetPage)
 watch(page, () => content.value?.scrollTo(0, 0))
 watch(group, refresh)
-watch([page, start, end, span, filters, cursor], () => {
+watch([page, start, end, span, historySpan, filters, cursor], () => {
   warning.value = ''
   queryError.value = ''
   loading.value = true
   recent.value = undefined
   summary.value = undefined
   daily.value = undefined
+  historyDaily.value = undefined
+  historyProjects.value = undefined
+  historyModels.value = undefined
   void refresh()
 })
 onMounted(async () => {
   window.addEventListener('keydown', shortcut)
   system.addEventListener('change', themeChanged)
-  await refresh()
+  await Promise.all([refresh(), loadProjects()])
   if (enabled.value) void scan('', false, true)
   schedule()
 })
@@ -321,7 +436,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="shell" :class="{ dark, mac }">
+  <div class="shell" :class="{ dark, mac, collapsed }">
     <aside>
       <div v-if="mac" class="window-grip" aria-hidden="true"></div>
       <nav aria-label="主导航">
@@ -329,7 +444,7 @@ onUnmounted(() => {
           v-for="(p, i) in pages"
           :key="p"
           :data-page="i"
-          :title="p + '  ' + mod + (i === 3 ? ',' : i + 1)"
+          :title="p + '  ' + mod + (i === 4 ? ',' : i + 1)"
           :aria-description="i === 1 ? scanStatus : undefined"
           :aria-current="page === i ? 'page' : undefined"
           @click="page = i"
@@ -350,36 +465,65 @@ onUnmounted(() => {
         <div class="local" :title="status && 'TokQuill v' + status.version + '\n' + scanStatus">
           <ShieldCheck />仅限本机
         </div>
-        <button
-          class="icon theme"
-          :aria-label="dark ? '切换浅色' : '切换深色'"
-          :title="dark ? '切换浅色' : '切换深色'"
-          @click="mode = dark ? 'light' : 'dark'"
-        >
-          <Sun v-if="dark" /><Moon v-else />
-        </button>
+        <div class="sidebar-actions">
+          <button
+            class="icon sidebar-toggle"
+            :aria-label="collapsed ? '展开侧边栏' : '折叠侧边栏'"
+            :title="(collapsed ? '展开侧边栏' : '折叠侧边栏') + '  ' + mod + 'B'"
+            :aria-expanded="!collapsed"
+            @click="collapsed = !collapsed"
+          >
+            <PanelLeftOpen v-if="collapsed" /><PanelLeftClose v-else />
+          </button>
+          <button
+            class="icon theme"
+            :aria-label="dark ? '切换浅色' : '切换深色'"
+            :title="dark ? '切换浅色' : '切换深色'"
+            @click="mode = dark ? 'light' : 'dark'"
+          >
+            <Sun v-if="dark" /><Moon v-else />
+          </button>
+        </div>
       </div>
     </aside>
     <main>
       <header :class="{ intro: firstRun }">
         <div v-if="!firstRun" class="page-title">
           <h1>{{ pages[page] }}</h1>
-          <div v-if="hasFilters && span" class="dates">
-            {{ start }}{{ end !== start ? ' – ' + end : '' }} UTC
+          <div v-if="hasDateFilters && span" class="dates">
+            {{ start }}{{ end !== start ? ' – ' + end : '' }}
+          </div>
+          <div v-else-if="isHistory" class="dates">
+            {{ historySpan ? historyStart + ' – ' + historyEnd : '全部历史记录' }}
           </div>
         </div>
-        <template v-if="hasFilters && !firstRun">
+        <template v-if="hasDateFilters && !firstRun">
           <Segments label="统计日期" :items="ranges" :model-value="span" @update:model-value="range" />
           <div v-if="!span" class="dates custom">
             <input type="date" aria-label="开始日" v-model="start" :aria-invalid="invalidRange" />
             至
             <input type="date" aria-label="结束日" v-model="end" :aria-invalid="invalidRange" />
-            UTC
           </div>
-          <AgentFilter
-            :agents="status?.agents ?? []"
+        </template>
+        <template v-else-if="isHistory">
+          <Segments label="历史范围" :items="historyRanges" v-model="historySpan" />
+        </template>
+        <template v-if="hasFilters && !firstRun">
+          <SelectFilter
+            class="agentselect"
+            label="筛选 Agent"
+            list-label="Agent"
+            :options="agentOptions"
             :model-value="filters.agent"
             @update:model-value="filters = { ...filters, agent: $event }"
+          />
+          <SelectFilter
+            class="modelselect"
+            label="筛选模型"
+            list-label="模型"
+            :options="modelOptions"
+            :model-value="filters.model"
+            @update:model-value="filters = { ...filters, model: $event }"
           />
         </template>
         <button v-if="showScan" class="action" @click="cancelScan">
@@ -405,22 +549,19 @@ onUnmounted(() => {
         <button v-if="!warning" class="link" @click="refresh">重试</button>
         <button v-else class="icon" aria-label="关闭提示" @click="warning = ''"><X /></button>
       </div>
-      <div v-else-if="status?.coverage === 'partial'" class="alert" role="status">
+      <div v-else-if="page === 1 && status?.coverage === 'partial'" class="alert" role="status">
         <AlertTriangle />部分来源尚未完成扫描，统计可能不完整
-        <button v-if="page !== 1" class="link" @click="page = 1">查看来源</button>
       </div>
-      <div v-if="hasFilters && (filters.model || filters.project)" class="chips">
-        <template v-for="k in ['model', 'project'] as const" :key="k">
-          <button v-if="filters[k]" :title="'移除' + names[k] + '筛选'" @click="clear(k)">
-            <span class="truncate">{{ names[k] }} · {{ label(filters[k] === '~' ? null : filters[k], k) }}</span>
-            <X />
-          </button>
-        </template>
+      <div v-if="hasFilters && filters.project" class="chips">
+        <button :title="'移除项目筛选'" @click="clear('project')">
+          <span class="truncate">项目 · {{ label(filters.project === '~' ? null : filters.project, 'project') }}</span>
+          <X />
+        </button>
       </div>
       <section
         ref="content"
         class="content"
-        :class="{ history: page === 2 }"
+        :class="{ history: page === 3 }"
         :aria-label="pages[page]"
         :aria-busy="loading"
         @contextmenu="selectCell"
@@ -443,6 +584,7 @@ onUnmounted(() => {
             v-model:group="group"
             :summary="summary"
             :daily="daily.groups"
+            :models="overviewModels"
             :start="trendStart"
             :end="end"
             :today="span === 1"
@@ -451,9 +593,26 @@ onUnmounted(() => {
             :pending="loadedGroup !== group"
             :failed="!!queryError"
             @drill="drill"
+            @drill-model="drillOverviewModel"
           />
         </template>
         <template v-else-if="page === 2">
+          <div v-if="loading" class="blank" role="status">正在读取历史统计…</div>
+          <HistoryStats
+            v-else-if="historyDaily && historyProjects && historyModels"
+            :summary="historyDaily"
+            :days="historyDaily.groups"
+            :projects="historyProjects.groups"
+            :models="historyModels.groups"
+            :project-paths="projectPaths"
+            :start="historyStart"
+            :end="historyEnd"
+            @drill-day="drillHistoryDay"
+            @drill-project="drillHistoryProject"
+            @drill-model="drillHistoryModel"
+          />
+        </template>
+        <template v-else-if="page === 3">
           <div v-if="recent?.truncated" class="alert" role="status">
             {{ recent.retained_from }} 之前仅保留汇总
             <button class="link" @click="page = 0">返回总览</button>
@@ -463,11 +622,12 @@ onUnmounted(() => {
             :key="cursor"
             :rows="recent.rows"
             :agents="status?.agents ?? []"
+            :project-paths="projectPaths"
           />
           <div v-else-if="loading" class="blank" role="status">正在读取明细…</div>
           <div v-else-if="!invalidRange && !queryError" class="blank">所选范围没有留存明细</div>
           <div class="pagination">
-            <span class="grow">仅保留最近 30 个 UTC 日期的明细</span>
+            <span class="grow">仅保留最近 30 天的明细</span>
             <span v-if="recent">本页 {{ recent.rows.length }} 条</span>
             <button @click="back" :disabled="!previous.length || loading">
               <ChevronLeft />上一页
@@ -483,7 +643,7 @@ onUnmounted(() => {
           :key="page"
           :api="api"
           :status="status"
-          :settings="page === 3"
+          :settings="page === 4"
           :mode="mode"
           :busy="scanning"
           @theme="mode = $event"

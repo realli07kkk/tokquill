@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted } from 'vue'
-import { number, time, project, windowRows, rowHeight, type Agent, type Page } from './data'
+import { displayWidth, number, tokens, time, project, windowRows, rowHeight, type Agent, type Page } from './data'
 
-const props = defineProps<{ rows: Page['rows']; agents: Agent[] }>()
+const props = defineProps<{ rows: Page['rows']; agents: Agent[]; projectPaths: Record<string, string> }>()
 const viewport = ref<HTMLElement>()
 const top = ref(0)
 const scrolled = ref(false)
@@ -18,12 +18,16 @@ const columns = [
   { key: 'cache_write', label: '缓存写' },
   { key: 'latency_ms', label: '时延 ms' },
 ]
+const formatCell = (key: string, v: string | null) =>
+  key === 'latency_ms' ? number(v) : tokens(v)
+const cellTitle = (key: string, v: string | null) =>
+  v == null ? undefined : key === 'latency_ms' ? number(v) + ' ms' : number(v) + ' token'
 // 按整页预留数字宽度，虚拟行切换时保持列对齐。大数优先横向滚动，不截断。
-const widths = computed(() => columns.map(({ key }) => {
-  const digits = Math.max(...props.rows.map((row) => row[key]?.length ?? 0))
-  const separators = Math.floor((digits - 1) / 3)
-  const padding = key === 'latency_ms' ? 26 : 20
-  return Math.max(72, padding + (digits + separators) * 8)
+const widths = computed(() => columns.map(({ key, label }) => {
+  const headerWidth = displayWidth(label)
+  const cellWidth = Math.max(0, ...props.rows.map((row) => displayWidth(formatCell(key, row[key]))))
+  const padding = key === 'latency_ms' ? 24 : 18
+  return Math.max(72, padding + Math.max(headerWidth, cellWidth))
 }))
 const resize = new ResizeObserver(([entry]) => {
   height.value = entry.contentRect.height
@@ -52,12 +56,12 @@ function scroll() {
         <col style="width: 124px" />
         <col style="width: 96px" />
         <col style="width: 128px" />
-        <col style="width: 98px" />
+        <col style="width: 136px" />
         <col v-for="(col, i) in columns" :key="col.key" :style="{ width: widths[i] + 'px' }" />
       </colgroup>
       <thead>
         <tr aria-rowindex="1">
-          <th>时间 · UTC</th>
+          <th>时间</th>
           <th>Agent</th>
           <th>模型</th>
           <th>项目</th>
@@ -82,12 +86,13 @@ function scroll() {
           <td class="model" :class="{ missing: row.model == null }" :title="row.model ?? ''">
             {{ row.model ?? '—' }}
           </td>
-          <td>{{ project(row.project_key) }}</td>
+          <td :title="project(row.project_key, projectPaths)">{{ project(row.project_key, projectPaths) }}</td>
           <td
             v-for="{ key } in columns"
             :key="key"
             :class="{ missing: row[key] == null, sum: key === 'total' }"
-          >{{ number(row[key]) }}</td>
+            :title="cellTitle(key, row[key])"
+          >{{ formatCell(key, row[key]) }}</td>
         </tr>
         <tr
           v-if="visible.end < rows.length"

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  number, ratio, day, series, note, scale, windowRows, rowHeight, composition, type Bucket, type Metric,
+  number, tokens, tokensCompact, time, project, ratio, day, series, note, scale, windowRows, rowHeight, composition,
+  historyRecords, heatmapGrid, type Bucket, type Metric,
 } from '../src/data.ts'
 test('整数精度和缺项', () => {
   assert.equal(number('9223372036854775807'), '9,223,372,036,854,775,807')
@@ -70,8 +71,116 @@ test('趋势轴覆盖极值，保留整数精度且不把空值当事件', () =>
   })
   assert.equal(scale([]).ceiling, '4')
   assert.deepEqual(scale([bucket(null), bucket('0')]).ticks.map((t) => t.label), ['4', '3', '2', '1', '0'])
-  assert.deepEqual(scale([bucket('1998702')]).ticks.map((t) => t.label), ['2M', '1.5M', '1M', '0.5M', '0'])
+  assert.deepEqual(scale([bucket('1998702')]).ticks.map((t) => t.label), ['200万', '150万', '100万', '50万', '0'])
   const max = scale([bucket('9223372036854775807')])
   assert.equal(max.ticks[0].exact, '10,000,000,000,000,000,000')
+  assert.equal(max.ticks[0].label, '100,000,000,000亿')
   assert.equal(max.ceiling, '10000000000000000000')
+})
+
+test('Token 中文量级格式覆盖万、千万、亿档位、进位边界和大整数', () => {
+  assert.equal(tokens(null), '—')
+  assert.equal(tokens('0'), '0')
+  assert.equal(tokens('112'), '112')
+  assert.equal(tokens('9999'), '9,999')
+  assert.equal(tokens('10000'), '1 万 token')
+  assert.equal(tokens('12345'), '1.23 万 token')
+  assert.equal(tokens('99999'), '10 万 token')
+  assert.equal(tokens('100000'), '10 万 token')
+  assert.equal(tokens('417750'), '41.78 万 token')
+  assert.equal(tokens('919050'), '91.91 万 token')
+  assert.equal(tokens('1024320'), '102.43 万 token')
+  assert.equal(tokens('1336800'), '133.68 万 token')
+  assert.equal(tokens('9999949'), '999.99 万 token')
+  assert.equal(tokens('9999950'), '1 千万 token')
+  assert.equal(tokens('10000000'), '1 千万 token')
+  assert.equal(tokens('12345678'), '1.23 千万 token')
+  assert.equal(tokens('99949999'), '9.99 千万 token')
+  assert.equal(tokens('99950000'), '1 亿 token')
+  assert.equal(tokens('123456789'), '1.23 亿 token')
+  assert.equal(tokens('9007199254740991'), '90,071,992.55 亿 token')
+  assert.equal(tokens('9223372036854775807'), '92,233,720,368.55 亿 token')
+  assert.equal(tokensCompact('1600000'), '160万')
+  assert.equal(tokensCompact('800000'), '80万')
+  assert.equal(tokensCompact('12000000'), '1.2千万')
+  assert.equal(tokensCompact('5000'), '5,000')
+})
+
+test('本地时区时间显示与项目路径解析', () => {
+  const ms = 1767225600000
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const expected = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  assert.equal(time(String(ms)), expected)
+  assert.equal(time(null), '—')
+  const map = { abcdef0123456789: '/Users/Example/work/app' }
+  assert.equal(project('abcdef0123456789', map), '/Users/Example/work/app')
+  assert.equal(project('1234567890abcdef', map), '1234567890')
+  assert.equal(project(null, map), '未知项目')
+})
+
+test('历史极值统计正确处理空值、零值、同值与未知维度回退', () => {
+  const b = (key: string | null, sum: string | null, count = '10'): Bucket => ({
+    key,
+    event_count: count,
+    metrics: {
+      total: { sum, known: sum == null ? '0' : count, quality: sum == null ? 'Unknown' : 'Complete' },
+    },
+  })
+  const empty = historyRecords([], [], [])
+  assert.equal(empty.maxDay, null)
+  assert.equal(empty.maxDailyRequests, null)
+  assert.equal(empty.maxProject, null)
+  assert.equal(empty.maxModel, null)
+
+  const rec = historyRecords(
+    [b('2026-12-01', null, '50'), b('2026-12-02', '50000', '10'), b('2026-12-03', '50000', '8')],
+    [b(null, '900000', '40'), b('proj_a', '120000', '5'), b('proj_b', '120000', '9')],
+    [b(null, '500000', '20'), b('model-a', '0', '3')],
+  )
+  assert.equal(rec.maxDay?.key, '2026-12-03', '总量相同时取较近日期')
+  assert.equal(rec.maxDailyRequests?.key, '2026-12-01', '单日请求数独立于未知总量')
+  assert.equal(rec.maxProject?.key, 'proj_b', '已知项目优先于未知桶，且同总量取事件多者')
+  assert.equal(rec.maxModel?.key, 'model-a', '零值有效且已知模型优先')
+
+  const fallback = historyRecords([], [b(null, '800', '2')], [b(null, '800', '2')])
+  assert.equal(fallback.maxProject?.key, null)
+  assert.equal(fallback.maxModel?.key, null)
+})
+
+test('热力图按周对齐并区分未知、零值、多档活跃度与超长截断', () => {
+  const b = (key: string, sum: string | null, count = '1'): Bucket => ({
+    key,
+    event_count: count,
+    metrics: {
+      total: { sum, known: sum == null ? '0' : count, quality: sum == null ? 'Unknown' : 'Complete' },
+    },
+  })
+  const rows = [
+    b('2026-12-01', null, '2'),
+    b('2026-12-02', '0', '1'),
+    b('2026-12-03', '100', '1'),
+    b('2026-12-04', '200', '1'),
+    b('2026-12-05', '300', '1'),
+    b('2026-12-06', '400', '1'),
+  ]
+  const grid = heatmapGrid(rows, '2026-12-01', '2026-12-10')
+  assert.equal(grid.clipped, false)
+  assert.equal(grid.activeDays, 6)
+  assert.equal(grid.weeks.every((w) => w.length === 7), true)
+  const cells = grid.weeks.flat()
+  const byDate = (d: string) => cells.find((c) => c.date === d)!
+  assert.equal(byDate('2026-12-01').unknown, true)
+  assert.equal(byDate('2026-12-01').level, 0)
+  assert.equal(byDate('2026-12-02').level, 0)
+  assert.equal(byDate('2026-12-02').unknown, false)
+  assert.equal(byDate('2026-12-03').level, 1)
+  assert.equal(byDate('2026-12-04').level, 2)
+  assert.equal(byDate('2026-12-05').level, 3)
+  assert.equal(byDate('2026-12-06').level, 4)
+  assert.equal(byDate('2026-12-11').outOfRange, true)
+
+  const longGrid = heatmapGrid(rows, '2020-01-01', '2026-12-10')
+  assert.equal(longGrid.clipped, true)
+  assert.equal(longGrid.windowStart, '2025-12-11')
 })

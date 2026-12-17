@@ -87,7 +87,7 @@ input:focus-visible + span {
 }
 @media (max-width: 1050px) {
   span {
-    padding-inline: 7px;
+    padding-inline: 5px;
   }
 }
 @media (forced-colors: active) {

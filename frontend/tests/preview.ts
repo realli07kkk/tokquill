@@ -117,57 +117,68 @@ const api = {
           throw { code: 'BUSY', message: '工作区忙，请稍后重试' }
         }
         const g = r.filter.group_by
+        const modelOf = (i: number) =>
+          i > 0
+            ? i === 1 ? 'claude-test' : 'custom-' + i
+            : options.has('long') ? 'example-model-'.repeat(8) : 'gpt-test'
         const included = agents
-          .map((a, i) => ({ ...a, i, units: [11, 5][i] ?? 2 }))
+          .map((a, i) => ({ ...a, i, model: modelOf(i), units: [11, 5][i] ?? 2 }))
           .filter((a) => !r.filter.agent || r.filter.agent === a.agent_id)
+          .filter((a) => !r.filter.model || r.filter.model === a.model)
         const units = included.reduce((sum, a) => sum + a.units, 0)
         return {
           ...row('', empty ? 0 : units),
-          groups: empty
+          groups: empty || !units
             ? []
             : g === 'day'
               ? [6, 10, 7, 13, 4, 9, 16]
-                  .map((n, i) => row(day(i - 6), Math.round((n * units) / 16)))
+                  .map((n, i) => row(day(i - 6), Math.max(1, Math.round((n * units) / 16))))
                   .filter((b) => b.key >= r.filter.from && b.key < r.filter.to)
-              : included.map(({ agent_id, i, units }) =>
+              : included.map(({ agent_id, model, i, units }) =>
                   row(
                     g === 'agent'
                       ? agent_id
                       : g === 'project'
                         ? 'abcde' + i
-                        : i > 0
-                          ? i === 1 ? 'claude-test' : 'custom-' + i
-                          : options.has('long') ? 'example-model-'.repeat(8) : 'gpt-test',
+                        : model,
                     units,
                   ),
                 ),
         }
       }
-      case 'recent':
+      case 'recent': {
+        const rows = Array.from({ length: empty ? 0 : r.filter.cursor ? 14 : r.filter.agent ? 32 : 50 }, (_, i) => ({
+          agent_id: r.filter.agent || agents[i % 2].agent_id,
+          at_ms: String(Date.now() - (i + (r.filter.cursor ? 50 : 0)) * 360000),
+          model: r.filter.model || (options.has('long') ? 'example-model-'.repeat(8) : i % 2 ? 'claude-test' : 'gpt-test'),
+          project_key: 'abcdef0123456789',
+          input: options.has('large') ? String(9007199254740889 - i) : '10',
+          cache_read: '70',
+          cache_write: '20',
+          total: options.has('large') ? '9007199254740991' : String(112 + i),
+          input_total: options.has('large') ? String(9007199254740979 - i) : '100',
+          output: String(12 + i),
+          latency_ms: i % 2 ? null : String(i),
+        }))
         return {
-          rows: Array.from({ length: empty ? 0 : r.filter.cursor ? 14 : r.filter.agent ? 32 : 50 }, (_, i) => ({
-            agent_id: r.filter.agent || agents[i % 2].agent_id,
-            at_ms: String(Date.now() - (i + (r.filter.cursor ? 50 : 0)) * 360000),
-            model: options.has('long') ? 'example-model-'.repeat(8) : i % 2 ? 'claude-test' : 'gpt-test',
-            project_key: 'abcdef0123456789',
-            input: options.has('large') ? String(9007199254740889 - i) : '10',
-            cache_read: '70',
-            cache_write: '20',
-            total: options.has('large') ? '9007199254740991' : String(112 + i),
-            input_total: options.has('large') ? String(9007199254740979 - i) : '100',
-            output: String(12 + i),
-            latency_ms: i % 2 ? null : String(i),
-          })),
-          next_cursor: r.filter.cursor || empty || r.filter.agent ? '' : 'next',
+          rows,
+          next_cursor: r.filter.cursor || empty || r.filter.agent || r.filter.model ? '' : 'next',
           truncated: options.has('archived'),
           retained_from: day(-29),
         }
+      }
       case 'settings':
         return {
           workspace: source,
           default_dirs: defaultDirs,
           fingerprints: { 'custom.example.toy': 'mock-fingerprint' },
           config: structuredClone(config),
+        }
+      case 'projects':
+        return {
+          abcde0: '/Users/Example/workspace/tokquill',
+          abcde1: '/Users/Example/workspace/demo-app',
+          abcdef0123456789: '/Users/Example/workspace/tokquill',
         }
       case 'enable':
       case 'disable': {

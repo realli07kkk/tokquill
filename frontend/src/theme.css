@@ -54,6 +54,17 @@
   --success-bg: rgb(38 170 98 / 10%);
   --danger: #b42320;
   --failure: rgb(180 35 32 / 7%);
+  --heat-0: rgb(29 29 31 / 6%);
+  --heat-1: #cce5ff;
+  --heat-2: #79b8ff;
+  --heat-3: #2a8bf2;
+  --heat-4: #005bb8;
+  --m-0: #0071e3;
+  --m-1: #2baea3;
+  --m-2: #7d6ee0;
+  --m-3: #e08b20;
+  --m-4: #d9526b;
+  --m-5: #868e96;
 }
 .shell.dark {
   color-scheme: dark;
@@ -95,6 +106,17 @@
   --success-bg: rgb(65 203 118 / 11%);
   --danger: #ff9991;
   --failure: rgb(255 153 145 / 9%);
+  --heat-0: rgb(255 255 255 / 7%);
+  --heat-1: #163252;
+  --heat-2: #1f4f85;
+  --heat-3: #2875c7;
+  --heat-4: #53aaff;
+  --m-0: #3aa0ff;
+  --m-1: #39b9ad;
+  --m-2: #a394f5;
+  --m-3: #f2a944;
+  --m-4: #f26d85;
+  --m-5: #8e96a0;
 }
 
 /* 系统材质随 macOS 外观变化。手动选用相反主题时提高侧栏遮盖率。 */

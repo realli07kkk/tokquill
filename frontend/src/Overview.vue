@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { ChevronRight } from '@lucide/vue'
-import { composition, number, note, ratio, value, type Bucket, type Summary } from './data'
+import { composition, number, tokens, note, ratio, value, type Bucket, type Summary } from './data'
 import Segments from './Segments.vue'
 import UsageChart from './UsageChart.vue'
 
 const props = defineProps<{
   summary: Summary
   daily: Bucket[]
+  models: Bucket[]
   start: string
   end: string
   today: boolean
@@ -17,7 +18,11 @@ const props = defineProps<{
   pending: boolean
   failed: boolean
 }>()
-const emit = defineEmits<{ 'update:group': [group: string]; drill: [bucket: Bucket] }>()
+const emit = defineEmits<{
+  'update:group': [group: string]
+  drill: [bucket: Bucket]
+  drillModel: [bucket: Bucket]
+}>()
 const dimensions = computed(() =>
   Object.entries(props.names).map(([value, label]) => ({ value, label })),
 )
@@ -44,7 +49,34 @@ const groups = computed(() =>
     Number(BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')),
   ),
 )
-const total = computed(() => number(value(props.summary)))
+const modelPalette = ['var(--m-0)', 'var(--m-1)', 'var(--m-2)', 'var(--m-3)', 'var(--m-4)', 'var(--m-5)']
+const sortedModels = computed(() =>
+  [...props.models]
+    .sort((a, b) => {
+      const av = value(a)
+      const bv = value(b)
+      if (av == null && bv != null) return 1
+      if (av != null && bv == null) return -1
+      if (av != null && bv != null) {
+        const diff = BigInt(bv) - BigInt(av)
+        if (diff !== 0n) return diff > 0n ? 1 : -1
+      }
+      return Number(BigInt(b.event_count) - BigInt(a.event_count))
+    })
+    .map((bucket, i) => ({
+      id: bucket.key ?? '~',
+      name: bucket.key || '未知模型',
+      color: modelPalette[Math.min(i, modelPalette.length - 1)],
+      bucket,
+    })),
+)
+const modelTotalSum = computed(() => {
+  const known = sortedModels.value.reduce((sum, item) => sum + BigInt(value(item.bucket) ?? '0'), 0n)
+  return known > 0n ? String(known) : null
+})
+const hoveredModel = ref<string>()
+const total = computed(() => tokens(value(props.summary)))
+const exactTip = (v?: string | null) => (v == null ? undefined : number(v) + ' token')
 function drill(event: MouseEvent, bucket: Bucket) {
   // 允许拖选数字后用系统菜单复制，松开鼠标时留在当前页。
   if (event.detail && window.getSelection()?.type === 'Range') return
@@ -60,12 +92,19 @@ function drill(event: MouseEvent, bucket: Bucket) {
         <span>{{ number(summary.event_count) }} 次请求</span>
       </div>
       <div class="summary-main">
-        <strong class="figure selectable" :class="{ long: total.length > 16, muted: value(summary) == null }">
+        <strong
+          class="figure selectable"
+          :class="{ long: total.length > 14, muted: value(summary) == null }"
+          :title="exactTip(value(summary))"
+        >
           {{ total }}
         </strong>
         <span v-if="note(summary)" class="quality">{{ note(summary) }}</span>
         <div class="input-total">
-          输入合计 <strong class="selectable">{{ number(value(summary, 'input_total')) }}</strong>
+          输入合计
+          <strong class="selectable" :title="exactTip(value(summary, 'input_total'))">
+            {{ tokens(value(summary, 'input_total')) }}
+          </strong>
           <span v-if="note(summary, 'input_total')" class="quality">{{ note(summary, 'input_total') }}</span>
         </div>
       </div>
@@ -87,14 +126,97 @@ function drill(event: MouseEvent, bucket: Bucket) {
       <dl>
         <div v-for="m in metrics" :key="m.key">
           <dt><i :class="parts ? m.key : undefined"></i>{{ m.title }}</dt>
-          <dd class="selectable">
-            {{ number(value(summary, m.key)) }}
+          <dd class="selectable" :title="exactTip(value(summary, m.key))">
+            {{ tokens(value(summary, m.key)) }}
             <span v-if="note(summary, m.key)" class="quality">{{ note(summary, m.key) }}</span>
           </dd>
         </div>
       </dl>
     </section>
-    <UsageChart :rows="daily" :start="start" :end="end" :today="today" />
+    <div class="overview-charts">
+      <UsageChart :rows="daily" :start="start" :end="end" :today="today" />
+      <section class="card model-dist" aria-label="模型用量分布">
+        <div class="model-head">
+          <h2>模型用量分布</h2>
+          <span v-if="sortedModels.length" class="pill">{{ sortedModels.length }} 个模型</span>
+        </div>
+        <div v-if="!sortedModels.length" class="blank">所选范围内没有模型记录</div>
+        <template v-else>
+          <div
+            class="model-bar"
+            role="img"
+            :aria-label="
+              modelTotalSum
+                ? '模型用量分布：' +
+                  sortedModels
+                    .filter((item) => value(item.bucket) && value(item.bucket) !== '0')
+                    .map((item) => item.name + ' ' + ratio(value(item.bucket), modelTotalSum).toFixed(1) + '%')
+                    .join('，')
+                : '暂无可计算占比的模型用量'
+            "
+          >
+            <template v-if="modelTotalSum">
+              <i
+                v-for="item in sortedModels"
+                :key="item.id"
+                v-show="value(item.bucket) && value(item.bucket) !== '0'"
+                :class="{ dimmed: hoveredModel != null && hoveredModel !== item.id }"
+                :style="{ flexGrow: value(item.bucket) ?? 0, background: item.color }"
+                :title="
+                  item.name +
+                  ' · ' +
+                  ratio(value(item.bucket), modelTotalSum).toFixed(1) +
+                  '% · ' +
+                  tokens(value(item.bucket))
+                "
+                @mouseenter="hoveredModel = item.id"
+                @mouseleave="hoveredModel = undefined"
+              ></i>
+            </template>
+          </div>
+          <div class="model-list">
+            <button
+              v-for="item in sortedModels"
+              :key="item.id"
+              type="button"
+              class="model-row"
+              :class="{ active: hoveredModel === item.id }"
+              :title="item.name + (value(item.bucket) != null ? ' · ' + number(value(item.bucket)) + ' token' : '')"
+              @mouseenter="hoveredModel = item.id"
+              @mouseleave="hoveredModel = undefined"
+              @click="emit('drillModel', item.bucket)"
+            >
+              <div class="model-row-top">
+                <span class="model-name">
+                  <i :style="{ background: item.color }"></i>
+                  <span class="truncate">{{ item.name }}</span>
+                </span>
+                <span class="model-val">
+                  <b>{{ tokens(value(item.bucket)) }}</b>
+                  <em>{{
+                    modelTotalSum && value(item.bucket) != null
+                      ? ratio(value(item.bucket), modelTotalSum).toFixed(1) + '%'
+                      : '—'
+                  }}</em>
+                </span>
+              </div>
+              <div class="model-meter">
+                <i
+                  :style="{
+                    width:
+                      modelTotalSum && value(item.bucket) != null
+                        ? ratio(value(item.bucket), modelTotalSum) + '%'
+                        : '0%',
+                    background: item.color,
+                  }"
+                ></i>
+              </div>
+              <span v-if="note(item.bucket)" class="quality">{{ note(item.bucket) }}</span>
+            </button>
+          </div>
+        </template>
+      </section>
+    </div>
     <section class="card distribution-card">
       <div class="distribution">
         <h2>用量分布</h2>
@@ -129,15 +251,20 @@ function drill(event: MouseEvent, bucket: Bucket) {
               <td>
                 <button
                   class="link"
-                  :title="b.key || undefined"
+                  :title="label(b.key, group) || b.key || undefined"
                   :aria-label="'查看明细 · ' + label(b.key, group)"
                 >
                   <span class="truncate">{{ label(b.key, group) }}</span>
                 </button>
               </td>
               <td>{{ number(b.event_count) }}</td>
-              <td v-for="m in ['input_total', 'output', 'total']" :key="m" :class="{ sum: m === 'total' }">
-                {{ number(value(b, m)) }}
+              <td
+                v-for="m in ['input_total', 'output', 'total']"
+                :key="m"
+                :class="{ sum: m === 'total' }"
+                :title="exactTip(value(b, m))"
+              >
+                {{ tokens(value(b, m)) }}
                 <span v-if="note(b, m)" class="quality">{{ note(b, m) }}</span>
               </td>
               <td>
@@ -165,6 +292,129 @@ function drill(event: MouseEvent, bucket: Bucket) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space);
+}
+.overview-charts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: var(--space);
+  align-items: stretch;
+}
+.model-dist {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space) var(--inset);
+  min-width: 0;
+}
+.model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.model-head .pill {
+  font-size: var(--caption);
+  color: var(--muted);
+  background: var(--hover);
+  border-radius: var(--pill);
+  padding: 2px 9px;
+}
+.model-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  margin: 12px 0 10px;
+  background: var(--well);
+  border-radius: var(--pill);
+  overflow: hidden;
+  flex: none;
+}
+.model-bar i {
+  flex-basis: 0;
+  min-width: 3px;
+  transition: flex-grow 240ms var(--ease-apple), opacity 150ms ease;
+}
+.model-bar i.dimmed {
+  opacity: 0.3;
+}
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-height: 0;
+  max-height: clamp(128px, calc(36vh - 102px), 320px);
+  overflow-y: auto;
+  margin-inline: -6px;
+  padding-inline: 6px;
+}
+.model-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  height: auto;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+}
+.model-row:hover,
+.model-row.active {
+  background: var(--hover);
+}
+.model-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.model-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  font-size: var(--body);
+  font-weight: 500;
+  color: var(--text);
+}
+.model-name i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.model-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+  font-size: var(--caption);
+}
+.model-val b {
+  color: var(--text);
+  font-weight: 600;
+}
+.model-val em {
+  font-style: normal;
+  color: var(--muted);
+  min-width: 38px;
+  text-align: right;
+}
+.model-meter {
+  height: 4px;
+  background: var(--well);
+  border-radius: var(--pill);
+  overflow: hidden;
+}
+.model-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 240ms var(--ease-apple);
 }
 .summary {
   padding: var(--space) var(--inset);
@@ -320,7 +570,7 @@ tr:active td {
   background: var(--selection);
 }
 .link {
-  max-width: clamp(112px, 16vw, 320px);
+  max-width: clamp(140px, 24vw, 440px);
   color: var(--text);
   font-weight: 500;
 }
@@ -368,12 +618,16 @@ td svg {
   .footnote { margin-top: 6px; }
   .figure:not(.long) { font-size: 2.75rem; }
   dd { font-size: var(--label); }
+  .model-dist { padding-block: 10px; }
+  .model-bar { margin: 8px 0 6px; }
+  .model-row { padding: 4px 6px; gap: 3px; }
   .distribution-card { padding-block: 10px 4px; }
   .distribution { padding-bottom: 3px; }
   td { padding-block: 2px; line-height: 1.25; }
   th { height: 26px; }
 }
 @media (max-width: 760px) {
+  .overview-charts { grid-template-columns: minmax(0, 1fr); }
   dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

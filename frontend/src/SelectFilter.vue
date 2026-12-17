@@ -1,28 +1,32 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { Check, ChevronDown } from '@lucide/vue'
-import type { Agent } from './data'
 
-const props = defineProps<{ agents: Agent[]; modelValue: string }>()
-const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
+export type FilterOption = { value: string; label: string }
+
+const props = defineProps<{
+  options: FilterOption[]
+  modelValue: string
+  label: string
+  listLabel: string
+}>()
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const root = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const listId = useId()
 const open = ref(false)
-const options = computed(() => [
-  { agent_id: '', name: '全部 Agent' },
-  ...props.agents,
-])
-const label = computed(() =>
-  options.value.find((a) => a.agent_id === props.modelValue)?.name ?? props.modelValue,
+const currentLabel = computed(
+  () => props.options.find((item) => item.value === props.modelValue)?.label ?? props.modelValue,
 )
 
 // 键盘预览只移动高亮，确认后再刷新查询和重置分页。
 const highlighted = ref('')
 let prefix = ''
 let typedAt = 0
-const index = computed(() => Math.max(0, options.value.findIndex((a) => a.agent_id === highlighted.value)))
-const activeId = computed(() => open.value ? listId + '-' + index.value : undefined)
+const index = computed(() =>
+  Math.max(0, props.options.findIndex((item) => item.value === highlighted.value)),
+)
+const activeId = computed(() => (open.value ? listId + '-' + index.value : undefined))
 watch(activeId, async (id) => {
   if (!id) return
   // 首次按 End 打开时，等 v-show 恢复布局后再定位选项。
@@ -39,9 +43,9 @@ function show() {
 function close() {
   open.value = false
 }
-function choose(id: string) {
+function choose(value: string) {
   close()
-  if (id !== props.modelValue) emit('update:modelValue', id)
+  if (value !== props.modelValue) emit('update:modelValue', value)
   trigger.value?.focus({ preventScroll: true })
 }
 function outside(event: PointerEvent) {
@@ -49,7 +53,8 @@ function outside(event: PointerEvent) {
 }
 function keydown(event: KeyboardEvent) {
   if (event.isComposing || event.ctrlKey || event.metaKey) return
-  const last = options.value.length - 1
+  const last = props.options.length - 1
+  if (last < 0) return
   switch (event.key) {
     case 'Escape':
       if (!open.value) return
@@ -58,7 +63,7 @@ function keydown(event: KeyboardEvent) {
     case 'Enter':
     case ' ':
       if (event.repeat) break
-      if (open.value) choose(options.value[index.value].agent_id)
+      if (open.value) choose(props.options[index.value].value)
       else show()
       break
     case 'ArrowUp':
@@ -67,14 +72,14 @@ function keydown(event: KeyboardEvent) {
       if (!open.value) show()
       else {
         const next = index.value + (event.key === 'ArrowUp' ? -1 : 1)
-        highlighted.value = options.value[Math.max(0, Math.min(next, last))].agent_id
+        highlighted.value = props.options[Math.max(0, Math.min(next, last))].value
       }
       break
     case 'Home':
     case 'End':
       prefix = ''
       if (!open.value) show()
-      highlighted.value = options.value[event.key === 'Home' ? 0 : last].agent_id
+      highlighted.value = props.options[event.key === 'Home' ? 0 : last].value
       break
     default:
       // 保留系统选择框的前缀定位，输入时不自动改变统计范围。
@@ -83,8 +88,8 @@ function keydown(event: KeyboardEvent) {
       if (event.timeStamp - typedAt > 700) prefix = ''
       typedAt = event.timeStamp
       prefix += event.key.toLowerCase()
-      const match = options.value.find((a) => a.name.toLowerCase().startsWith(prefix))
-      if (match) highlighted.value = match.agent_id
+      const match = props.options.find((item) => item.label.toLowerCase().startsWith(prefix))
+      if (match) highlighted.value = match.value
   }
   event.preventDefault()
 }
@@ -99,53 +104,54 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="root" class="agentselect">
+  <div ref="root" class="selectfilter">
     <button
       ref="trigger"
       type="button"
       role="combobox"
-      aria-label="筛选 Agent"
+      :aria-label="props.label"
       aria-haspopup="listbox"
       :aria-expanded="open"
       :aria-controls="listId"
       :aria-activedescendant="activeId"
-      :title="label"
+      :title="currentLabel"
       @click="open ? close() : show()"
       @keydown="keydown"
       @blur="close"
     >
-      <span class="truncate">{{ label }}</span>
+      <span class="truncate">{{ currentLabel }}</span>
       <ChevronDown aria-hidden="true" />
     </button>
-    <div v-show="open" :id="listId" role="listbox" aria-label="Agent" @mousedown.prevent>
+    <div v-show="open" :id="listId" role="listbox" :aria-label="listLabel" @mousedown.prevent>
       <div
-        v-for="(a, i) in options"
+        v-for="(item, i) in options"
         :id="listId + '-' + i"
-        :key="a.agent_id"
+        :key="item.value"
         role="option"
-        :aria-selected="modelValue === a.agent_id"
+        :aria-selected="modelValue === item.value"
         :class="{ highlighted: index === i }"
-        @pointermove="highlighted = a.agent_id"
-        @click="choose(a.agent_id)"
+        @pointermove="highlighted = item.value"
+        @click="choose(item.value)"
       >
-        {{ a.name }}
-        <Check v-if="modelValue === a.agent_id" aria-hidden="true" />
+        {{ item.label }}
+        <Check v-if="modelValue === item.value" aria-hidden="true" />
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.agentselect {
+.selectfilter {
   --wails-draggable: no-drag;
   position: relative;
   flex: none;
 }
 button {
-  min-width: 120px;
-  max-width: clamp(172px, 16vw, 208px);
+  min-width: 86px;
+  max-width: clamp(156px, 16vw, 200px);
   justify-content: space-between;
-  padding: 0 11px 0 14px;
+  gap: 4px;
+  padding: 0 8px 0 10px;
   border-color: var(--edge);
   border-radius: var(--pill);
   background: var(--surface);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { day, note, number, ratio, scale, series, value, type Bucket } from './data'
+import { day, note, tokens, ratio, scale, series, value, type Bucket } from './data'
 
 const props = defineProps<{ rows: Bucket[]; start: string; end: string; today: boolean }>()
 const bars = computed(() => series(props.rows, props.start, props.end))
@@ -36,7 +36,7 @@ const totals = [
 function describe(date: string, b?: Bucket) {
   if (!b) return date + ' 无事件'
   const values = totals.map(({ key, label }) =>
-    [label, number(value(b, key)), note(b, key)].filter(Boolean).join(' '),
+    [label, tokens(value(b, key)), note(b, key)].filter(Boolean).join(' '),
   )
   return date + ' ' + values.join('，')
 }
@@ -169,10 +169,10 @@ function move(event: KeyboardEvent, index: number) {
       aria-hidden="true"
       :style="{ '--x': offset + 'px' }"
     >
-      <strong>{{ detail.date }} UTC</strong>
+      <strong>{{ detail.date }}</strong>
       <template v-if="detail.bucket">
         <div v-for="m in totals" :key="m.key">
-          {{ m.label }}<b>{{ number(value(detail.bucket, m.key)) }}</b>
+          {{ m.label }}<b>{{ tokens(value(detail.bucket, m.key)) }}</b>
           <small v-if="note(detail.bucket, m.key)">{{ note(detail.bucket, m.key) }}</small>
         </div>
       </template>

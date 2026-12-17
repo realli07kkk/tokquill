@@ -259,7 +259,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             <p v-if="a.trusted && !directories(a).length">默认目录不可用，请手动选择。</p>
           </template>
           <p v-if="a.issue" class="issue selectable" :title="a.issue">{{ issueText(a) }}</p>
-          <p v-else-if="latest(a)">上次成功 {{ time(String(latest(a))) }} UTC</p>
+          <p v-else-if="latest(a)">上次成功 {{ time(String(latest(a))) }}</p>
         </div>
         <div class="actions">
           <button
@@ -347,7 +347,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       <div class="setting">
         <div class="grow">
           数据库 {{ size(status.database_bytes) }} · WAL {{ size(status.wal_bytes) }}
-          <p>明细保留最近 30 个 UTC 日期，日汇总和去重身份长期保留。</p>
+          <p>明细保留最近 30 天，日汇总和去重身份长期保留。</p>
         </div>
         <span>{{ number(status.tombstones) }} 条已归档</span>
       </div>
@@ -360,7 +360,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       </div>
       <div class="setting">
         <span>上次清理</span>
-        {{ status.cleanup ? time(status.cleanup.at_ms) + ' UTC' : '尚未执行' }}
+        {{ status.cleanup ? time(status.cleanup.at_ms) : '尚未执行' }}
       </div>
     </section>
     <section class="card">
