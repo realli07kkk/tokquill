@@ -5,7 +5,32 @@ import { day, type Backend, type Metric, type Settings } from '../src/data'
 const options = new URLSearchParams(location.search)
 const empty = options.has('empty')
 const partial = options.has('partial')
+const holdDaily = options.has('hold-daily')
+const incompleteSummary = options.has('incomplete-summary')
 let queryFailure = options.has('retry')
+
+type PreviewBridge = {
+  dailyHeld: boolean
+  dailyServed: boolean
+  released: boolean
+  releaseDaily: () => void
+}
+let releaseDailyHold: (() => void) | undefined
+const dailyHold = new Promise<void>((resolve) => {
+  releaseDailyHold = resolve
+})
+const previewBridge: PreviewBridge = {
+  dailyHeld: false,
+  dailyServed: false,
+  released: false,
+  releaseDaily() {
+    previewBridge.released = true
+    releaseDailyHold?.()
+  },
+}
+if (holdDaily) {
+  ;(window as unknown as { __previewBridge?: PreviewBridge }).__previewBridge = previewBridge
+}
 const agents = ['Codex', 'Claude Code'].map((name, i) => ({
   agent_id: i ? 'builtin.claude-code' : 'builtin.codex',
   name,
@@ -117,6 +142,19 @@ const api = {
           throw { code: 'BUSY', message: '工作区忙，请稍后重试' }
         }
         const g = r.filter.group_by
+        let held = false
+        if (
+          holdDaily &&
+          !previewBridge.dailyHeld &&
+          !previewBridge.released &&
+          g === 'day' &&
+          r.filter.from === day(-6) &&
+          r.filter.to === day(1)
+        ) {
+          previewBridge.dailyHeld = true
+          held = true
+          await dailyHold
+        }
         const modelOf = (i: number) =>
           i > 0
             ? i === 1 ? 'claude-test' : 'custom-' + i
@@ -126,8 +164,10 @@ const api = {
           .filter((a) => !r.filter.agent || r.filter.agent === a.agent_id)
           .filter((a) => !r.filter.model || r.filter.model === a.model)
         const units = included.reduce((sum, a) => sum + a.units, 0)
-        return {
+        const summary = {
           ...row('', empty ? 0 : units),
+          coverage:
+            incompleteSummary && g !== 'hour' && g !== 'day' ? 'partial' : 'complete',
           groups: empty || !units
             ? []
             : g === 'hour'
@@ -157,6 +197,8 @@ const api = {
                   ),
                 ),
         }
+        if (held) previewBridge.dailyServed = true
+        return summary
       }
       case 'recent': {
         const rows = Array.from({ length: empty ? 0 : r.filter.cursor ? 14 : r.filter.agent ? 32 : 50 }, (_, i) => ({
