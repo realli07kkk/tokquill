@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import {
   ChartNoAxesColumn,
   Blocks,
@@ -20,10 +20,12 @@ import {
   HardDrive,
   CloudOff,
   FileLock,
+  Command,
 } from '@lucide/vue'
 import type { Request as ServiceRequest } from '../bindings/github.com/realli07kkk/tokquill/internal/service/models'
 import {
   day,
+  localDay,
   number,
   time,
   tzOffset,
@@ -37,15 +39,49 @@ import {
   type Page,
   type Bucket,
 } from './data'
-import { normalizeChartStyle, type ChartStyle } from './chart'
+import { CHART_STYLES, normalizeChartStyle, type ChartStyle } from './chart'
+import { detailRetained } from './charts/chartUi'
+import { issueMessage } from './issues'
+import { projectLabels } from './detail'
+import {
+  NavHistory,
+  emptyFilters,
+  emptyScroll,
+  hasDrill,
+  mergeFilters,
+  monthRange,
+  sameFilters,
+  sameLocation,
+  type FilterKey,
+  type FilterState,
+  type NavSnapshot,
+  type ScrollState,
+} from './navigation'
 import Overview from './Overview.vue'
 import HistoryStats from './HistoryStats.vue'
 import Segments from './Segments.vue'
 import Manage from './Manage.vue'
 import HistoryTable from './HistoryTable.vue'
 import SelectFilter from './SelectFilter.vue'
+import CommandPalette from './CommandPalette.vue'
 import appIcon from '../../build/icon.svg'
 import './style.css'
+
+type PaletteCommand = {
+  id: string
+  action: string
+  payload?: string
+  section: string
+  sectionLabel: string
+  label: string
+  hint?: string
+  title?: string
+  keywords?: string
+  shortcut?: string
+  safe?: boolean
+  active?: boolean
+  disabled?: boolean
+}
 
 const props = defineProps<{ api: Backend }>()
 const pages = ['总览', 'Agent', '历史', '明细', '设置']
@@ -97,7 +133,9 @@ const loading = ref(true),
   notice = ref('')
 const group = ref('model'),
   names: Record<string, string> = { model: '模型', agent: 'Agent', project: '项目' }
-const filters = shallowRef({ agent: '', project: '', model: '' })
+const globalFilters = shallowRef<FilterState>(emptyFilters())
+const drillFilters = shallowRef<FilterState>(emptyFilters())
+const filters = computed<FilterState>(() => mergeFilters(globalFilters.value, drillFilters.value))
 const today = ref(day())
 const start = ref(today.value),
   end = ref(today.value),
@@ -147,6 +185,20 @@ const overviewModels = computed(() =>
 const last = computed(() =>
   Math.max(0, ...(status.value?.scans.map((r) => Number(r.last_success_ms)) ?? [])),
 )
+const pad2 = (n: number) => (n < 10 ? '0' + n : String(n))
+const updatedAt = computed(() => {
+  if (!last.value) return ''
+  const d = new Date(last.value)
+  const clock = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  return localDay(d) === today.value
+    ? clock
+    : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${clock}`
+})
+const updatedToday = computed(() => {
+  if (!last.value) return false
+  return localDay(new Date(last.value)) === today.value
+})
+const updatedIso = computed(() => (last.value ? new Date(last.value).toISOString() : ''))
 const label = (k: string | null, by: string) =>
   by === 'agent'
     ? (k ? (agentNameMap.value.get(k) ?? k) : k)
@@ -180,10 +232,16 @@ const firstRun = computed(
     !filters.value.project &&
     !filters.value.model,
 )
+const partialScan = computed(() => !firstRun.value && status.value?.coverage === 'partial')
+const scanIssueTitle = '部分来源尚未完成扫描，点击查看来源状态'
 const queryError = ref('')
 const errorText = (err: unknown) => {
-  const e = err as { message?: string; code?: string }
-  return e?.code ? e.message + ' · ' + e.code : '无法连接本地服务'
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : ''
+  if (code) return issueMessage(code) || '操作未完成，请稍后重试。'
+  return '无法连接本地服务'
 }
 let generation = 0,
   groupGeneration = 0,
@@ -218,31 +276,614 @@ function resetPage() {
   previous.value = []
   cursor.value = ''
 }
+const nav = new NavHistory()
+const canGoBack = ref(false)
+const canGoForward = ref(false)
+let applyingSnapshot = false
+let navToken = 0
+
+function syncHistoryButtons() {
+  canGoBack.value = nav.canGoBack
+  canGoForward.value = nav.canGoForward
+}
+
+function readScroll(): ScrollState {
+  const root = content.value
+  const table = root?.querySelector<HTMLElement>('.tablewrap')
+  return {
+    contentTop: root?.scrollTop ?? 0,
+    contentLeft: root?.scrollLeft ?? 0,
+    tableTop: table?.scrollTop ?? 0,
+    tableLeft: table?.scrollLeft ?? 0,
+  }
+}
+
+function captureSnapshot(): NavSnapshot {
+  return {
+    page: page.value,
+    start: start.value,
+    end: end.value,
+    span: span.value,
+    historySpan: historySpan.value,
+    group: group.value,
+    filters: { ...globalFilters.value },
+    drill: { ...drillFilters.value },
+    cursor: cursor.value,
+    previous: [...previous.value],
+    scroll: readScroll(),
+  }
+}
+
+function refreshIdle(): Promise<void> {
+  if (!loading.value && !refreshing.value) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const stop = watch([loading, refreshing], () => {
+      if (!loading.value && !refreshing.value) {
+        stop()
+        resolve()
+      }
+    })
+  })
+}
+
+async function restoreScroll(token: number, scroll: ScrollState) {
+  await nextTick()
+  if (token !== navToken) return
+  await refreshIdle()
+  if (token !== navToken) return
+  await nextTick()
+  if (token !== navToken) return
+  const root = content.value
+  if (!root) return
+  root.scrollTop = scroll.contentTop
+  root.scrollLeft = scroll.contentLeft
+  const table = root.querySelector<HTMLElement>('.tablewrap')
+  if (!table) return
+  table.scrollTop = scroll.tableTop
+  table.scrollLeft = scroll.tableLeft
+  if (scroll.tableTop || scroll.tableLeft) table.dispatchEvent(new Event('scroll'))
+}
+
+function applySnapshot(state: NavSnapshot) {
+  const token = ++navToken
+  applyingSnapshot = true
+  page.value = state.page
+  start.value = state.start
+  end.value = state.end
+  span.value = state.span
+  historySpan.value = state.historySpan
+  group.value = state.group
+  if (!sameFilters(globalFilters.value, state.filters)) {
+    globalFilters.value = { ...state.filters }
+  }
+  if (!sameFilters(drillFilters.value, state.drill)) {
+    drillFilters.value = { ...state.drill }
+  }
+  cursor.value = state.cursor
+  const nextPrevious = [...state.previous]
+  if (
+    previous.value.length !== nextPrevious.length ||
+    previous.value.some((value, index) => value !== nextPrevious[index])
+  ) {
+    previous.value = nextPrevious
+  }
+  warning.value = ''
+  queryError.value = ''
+  loading.value = !hasCurrentData()
+  syncHistoryButtons()
+  void refresh()
+  void restoreScroll(token, state.scroll)
+  void nextTick(() => {
+    if (token === navToken) applyingSnapshot = false
+  })
+}
+
+function navigateToSnapshot(current: NavSnapshot, next: NavSnapshot) {
+  if (sameLocation(current, next)) return false
+  nav.push(current)
+  applySnapshot(next)
+  return true
+}
+
+function goPage(index: number) {
+  if (!Number.isInteger(index) || index < 0 || index >= pages.length) return
+  const current = captureSnapshot()
+  const clearing = hasDrill(current.drill)
+  if (index === current.page && !clearing) return
+  const restored = nav.latestScrollForPage(index)
+  const next: NavSnapshot = {
+    ...current,
+    page: index,
+    drill: emptyFilters(),
+    cursor: '',
+    previous: [],
+    scroll: restored ?? emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
+}
+
+function goBack() {
+  const current = captureSnapshot()
+  const previousSnapshot = nav.back(current)
+  if (!previousSnapshot) return
+  applySnapshot(previousSnapshot)
+}
+
+function goForward() {
+  const current = captureSnapshot()
+  const nextSnapshot = nav.forward(current)
+  if (!nextSnapshot) return
+  applySnapshot(nextSnapshot)
+}
+
+const pageSwitch = ref(0)
+const navEl = ref<HTMLElement>()
+const navReady = ref(false)
+const navSlide = ref({ x: 0, y: 0, w: 0, h: 36, visible: false })
+const navSlideStyle = computed(() => ({
+  transform: `translate3d(${navSlide.value.x}px, ${navSlide.value.y}px, 0)`,
+  width: `${navSlide.value.w}px`,
+  height: `${navSlide.value.h}px`,
+  opacity: navSlide.value.visible ? 1 : 0,
+}))
+let navObserver: ResizeObserver | undefined
+function updateNavSlide() {
+  const root = navEl.value
+  if (!root) return
+  const button = root.querySelector<HTMLElement>(`button[data-page="${page.value}"]`)
+  if (!button) return
+  navSlide.value = {
+    x: button.offsetLeft,
+    y: button.offsetTop,
+    w: button.offsetWidth,
+    h: button.offsetHeight,
+    visible: true,
+  }
+}
+
+function archivedRange() {
+  const from = start.value
+  const to = end.value
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+    return false
+  }
+  return !detailRetained(to)
+}
+
+function drillOverview(dimension: FilterKey, key: string | null) {
+  if (invalidRange.value) return
+  const current = captureSnapshot()
+  const archived = archivedRange()
+  const next: NavSnapshot = {
+    ...current,
+    drill: { ...current.drill, [dimension]: key ?? '~' },
+    page: archived ? 0 : 3,
+    cursor: archived ? current.cursor : '',
+    previous: archived ? [...current.previous] : [],
+    scroll: archived ? { ...current.scroll } : emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
+}
+
 function drill(b: Bucket) {
-  filters.value = { ...filters.value, [group.value]: b.key ?? '~' }
-  page.value = 3
+  const dimension: FilterKey =
+    group.value === 'agent' || group.value === 'project' ? group.value : 'model'
+  drillOverview(dimension, b.key)
 }
+
 function drillOverviewModel(b: Bucket) {
-  filters.value = { ...filters.value, model: b.key ?? '~' }
-  page.value = 3
+  drillOverview('model', b.key)
 }
-function drillHistoryDay(date: string) {
-  span.value = 0
-  start.value = date
-  end.value = date
-  page.value = 3
+
+function drillSamePage(dimension: FilterKey, key: string | null) {
+  const current = captureSnapshot()
+  const next: NavSnapshot = {
+    ...current,
+    drill: { ...current.drill, [dimension]: key ?? '~' },
+  }
+  navigateToSnapshot(current, next)
 }
+
 function drillHistoryProject(key: string | null) {
-  if (span.value === 1) range(30)
-  filters.value = { ...filters.value, project: key ?? '~' }
-  page.value = 3
+  drillSamePage('project', key)
 }
+
 function drillHistoryModel(key: string | null) {
-  filters.value = { ...filters.value, model: key ?? '~' }
+  drillSamePage('model', key)
 }
-function clear(k: string) {
-  filters.value = { ...filters.value, [k]: '' }
+
+function openDay(date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  const retained = detailRetained(date)
+  const current = captureSnapshot()
+  const next: NavSnapshot = {
+    ...current,
+    page: retained ? 3 : 0,
+    span: 0,
+    start: date,
+    end: date,
+    cursor: '',
+    previous: [],
+    scroll: emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
 }
+
+function drillHistoryDay(date: string) {
+  openDay(date)
+}
+
+function drillDay(date: string) {
+  openDay(date)
+}
+
+function drillMonth(month: string) {
+  const bounds = monthRange(month)
+  if (!bounds) return
+  const current = captureSnapshot()
+  const next: NavSnapshot = {
+    ...current,
+    page: 0,
+    span: 0,
+    start: bounds.start,
+    end: bounds.end,
+    cursor: '',
+    previous: [],
+    scroll: emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
+}
+
+function setFilter(k: FilterKey, value: string) {
+  const global = globalFilters.value
+  const drill = drillFilters.value
+  if (global[k] === value && !drill[k]) return
+  if (global[k] !== value) globalFilters.value = { ...global, [k]: value }
+  if (drill[k]) drillFilters.value = { ...drill, [k]: '' }
+}
+
+function clear(k: FilterKey) {
+  const global = globalFilters.value
+  const drill = drillFilters.value
+  if (!global[k] && !drill[k]) return
+  if (global[k]) globalFilters.value = { ...global, [k]: '' }
+  if (drill[k]) drillFilters.value = { ...drill, [k]: '' }
+}
+
+const palette = ref<{ open: () => void; close: () => void }>()
+function openPalette() {
+  palette.value?.open()
+}
+
+function commandDatePreset(days: number) {
+  if (![1, 7, 30].includes(days)) return
+  const current = captureSnapshot()
+  const targetPage = hasDateFilters.value ? current.page : 0
+  const samePage = targetPage === current.page
+  const resetList = targetPage === 3
+  const next: NavSnapshot = {
+    ...current,
+    page: targetPage,
+    span: days,
+    start: day(1 - days, today.value),
+    end: today.value,
+    drill: samePage ? current.drill : emptyFilters(),
+    cursor: samePage && !resetList ? current.cursor : '',
+    previous: samePage && !resetList ? [...current.previous] : [],
+    scroll: samePage ? { ...current.scroll } : emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
+}
+
+function commandHistoryPreset(days: number) {
+  if (![0, 30, 90, 365].includes(days)) return
+  const current = captureSnapshot()
+  const samePage = current.page === 2
+  const next: NavSnapshot = {
+    ...current,
+    page: 2,
+    historySpan: days,
+    drill: samePage ? current.drill : emptyFilters(),
+    cursor: '',
+    previous: [],
+    scroll: samePage ? { ...current.scroll } : emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
+}
+
+function commandFilter(k: FilterKey, value: string) {
+  const current = captureSnapshot()
+  const targetPage = hasFilters.value ? current.page : 0
+  const samePage = targetPage === current.page
+  const nextFilters = { ...current.filters, [k]: value }
+  const nextDrill = samePage ? { ...current.drill, [k]: '' } : emptyFilters()
+  const changed = !sameFilters(current.filters, nextFilters) || !sameFilters(current.drill, nextDrill)
+  if (!changed && samePage) return
+  const resetList = targetPage === 3 && changed
+  const next: NavSnapshot = {
+    ...current,
+    page: targetPage,
+    filters: nextFilters,
+    drill: nextDrill,
+    cursor: resetList ? '' : samePage ? current.cursor : '',
+    previous: resetList || !samePage ? [] : [...current.previous],
+    scroll: samePage ? { ...current.scroll } : emptyScroll(),
+  }
+  navigateToSnapshot(current, next)
+}
+
+function commandClearFilters() {
+  const current = captureSnapshot()
+  const empty = emptyFilters()
+  if (sameFilters(current.filters, empty) && sameFilters(current.drill, empty)) return
+  const resetList = current.page === 3
+  const next: NavSnapshot = {
+    ...current,
+    filters: empty,
+    drill: emptyFilters(),
+    cursor: resetList ? '' : current.cursor,
+    previous: resetList ? [] : [...current.previous],
+  }
+  navigateToSnapshot(current, next)
+}
+
+// 显示路径不代表项目身份；即使两个摘要指向同一路径也要分别提供筛选入口。
+const projectNames = computed(() => projectLabels([
+  ...(historyProjects.value?.groups ?? []).map(b => b.key),
+  ...(recent.value?.rows ?? []).map(row => row.project_key),
+  ...(loadedGroup.value === 'project' ? summary.value?.groups ?? [] : []).map(b => b.key),
+], projectPaths.value))
+
+function projectDisplayName(key: string | null) {
+  return key ? projectNames.value.get(key)?.text ?? key.slice(0, 10) : '未知项目'
+}
+
+function projectPathTitle(key: string | null) {
+  return (key && projectPaths.value[key]) || undefined
+}
+
+const paletteProjects = computed(() => [...projectNames.value.values()]
+  .map(({ key, text, path }) => ({ key, short: text, title: path ?? undefined }))
+  .sort((a, b) => a.short.localeCompare(b.short) || a.key.localeCompare(b.key)))
+
+const paletteCommands = computed<PaletteCommand[]>(() => {
+  const list: PaletteCommand[] = []
+  const push = (command: PaletteCommand) => list.push(command)
+  pages.forEach((name, i) =>
+    push({
+      id: `page:${i}`,
+      action: 'page',
+      payload: String(i),
+      section: 'nav',
+      sectionLabel: '导航',
+      label: name,
+      hint: '前往页面',
+      keywords: `前往 页面 导航 打开 ${name} 前往${name} 打开${name}`,
+      shortcut: mod + (i === 4 ? ',' : i + 1),
+      safe: true,
+      active: page.value === i,
+    }),
+  )
+  const yesterday = day(-1, today.value)
+  push({
+    id: 'date:1',
+    action: 'date-preset',
+    payload: '1',
+    section: 'date',
+    sectionLabel: '日期',
+    label: '查看今日',
+    hint: today.value,
+    keywords: '今天 今日 日期 一天 today 查看今天 查看今日',
+    safe: true,
+    active: hasDateFilters.value && span.value === 1,
+  })
+  push({
+    id: 'date:7',
+    action: 'date-preset',
+    payload: '7',
+    section: 'date',
+    sectionLabel: '日期',
+    label: '查看近 7 天',
+    hint: `${day(-6, today.value)} – ${today.value}`,
+    keywords: '7 7天 七天 一周 最近 日期 查看7天 查看近7天',
+    safe: true,
+    active: hasDateFilters.value && span.value === 7,
+  })
+  push({
+    id: 'date:30',
+    action: 'date-preset',
+    payload: '30',
+    section: 'date',
+    sectionLabel: '日期',
+    label: '查看近 30 天',
+    hint: `${day(-29, today.value)} – ${today.value}`,
+    keywords: '30 30天 三十天 最近 日期 查看30天 查看近30天',
+    safe: true,
+    active: hasDateFilters.value && span.value === 30,
+  })
+  push({
+    id: 'date:yesterday',
+    action: 'open-day',
+    payload: yesterday,
+    section: 'date',
+    sectionLabel: '日期',
+    label: '查看昨天',
+    hint: yesterday,
+    keywords: '昨天 昨日 日期',
+    safe: true,
+    active: hasDateFilters.value && span.value === 0 && start.value === yesterday && end.value === yesterday,
+  })
+  for (const days of [30, 90, 365, 0]) {
+    const name = days === 365 ? '1 年' : days ? `${days} 天` : '全部记录'
+    push({
+      id: `history:${days}`,
+      action: 'history-preset',
+      payload: String(days),
+      section: 'history',
+      sectionLabel: '历史',
+      label: days ? `历史：近 ${name}` : '历史：全部记录',
+      hint: days ? `${day(1 - days, today.value)} – ${today.value}` : '全部历史记录',
+      keywords: `历史 范围 记录 趋势 ${name}`,
+      safe: true,
+      active: page.value === 2 && historySpan.value === days,
+    })
+  }
+  if (enabled.value) {
+    if (scanning.value)
+      push({
+        id: 'scan:cancel',
+        action: 'cancel-scan',
+        section: 'scan',
+        sectionLabel: '扫描',
+        label: '停止扫描',
+        hint: '取消当前扫描，保留已提交记录',
+        keywords: '停止 取消 扫描',
+        safe: true,
+      })
+    else
+      push({
+        id: 'scan:run',
+        action: 'scan',
+        section: 'scan',
+        sectionLabel: '扫描',
+        label: '重新扫描',
+        hint: '扫描已启用来源',
+        keywords: '扫描 刷新 更新 重新扫描',
+        shortcut: mod + 'R',
+        safe: true,
+      })
+  }
+  const filtersActive = !sameFilters(filters.value, emptyFilters())
+  push({
+    id: 'filter:clear',
+    action: 'clear-filters',
+    section: 'filter',
+    sectionLabel: '筛选',
+    label: '清除全部筛选',
+    hint: filtersActive ? '移除 Agent、模型和项目筛选' : '当前没有筛选',
+    keywords: '清除 清空 重置 全部 筛选 清除筛选 清空筛选 移除筛选 clear filters',
+    safe: true,
+  })
+  for (const option of modelOptions.value) {
+    if (!option.value) continue
+    push({
+      id: `filter:model:${option.value}`,
+      action: 'filter-model',
+      payload: option.value,
+      section: 'filter',
+      sectionLabel: '筛选',
+      label: `筛选模型：${option.label}`,
+      hint: filters.value.model === option.value ? '已选中' : '模型筛选',
+      keywords: `模型 筛选 ${option.label} ${option.value === '~' ? '未知模型' : option.value}`,
+      safe: false,
+      active: filters.value.model === option.value,
+    })
+  }
+  for (const agent of status.value?.agents ?? []) {
+    push({
+      id: `filter:agent:${agent.agent_id}`,
+      action: 'filter-agent',
+      payload: agent.agent_id,
+      section: 'agent',
+      sectionLabel: 'Agents',
+      label: `筛选 Agent：${agent.name}`,
+      hint: filters.value.agent === agent.agent_id ? '已选中' : agent.enabled ? '已启用' : '未启用',
+      keywords: `agent 来源 筛选 ${agent.name} ${agent.agent_id}`,
+      safe: false,
+      active: filters.value.agent === agent.agent_id,
+    })
+  }
+  for (const item of paletteProjects.value) {
+    push({
+      id: `filter:project:${item.key}`,
+      action: 'filter-project',
+      payload: item.key,
+      section: 'project',
+      sectionLabel: '项目',
+      label: `项目：${item.short}`,
+      title: item.title,
+      hint: filters.value.project === item.key ? '已选中' : '项目筛选',
+      keywords: `项目 筛选 ${item.short}`,
+      safe: false,
+      active: filters.value.project === item.key,
+    })
+  }
+  for (const item of [
+    { value: 'auto', label: '跟随系统主题', keywords: '跟随 系统 自动 外观 主题 auto' },
+    { value: 'light', label: '切换浅色', keywords: '浅色 亮色 主题 外观 light' },
+    { value: 'dark', label: '切换深色', keywords: '深色 暗色 主题 外观 dark' },
+  ]) {
+    push({
+      id: `theme:${item.value}`,
+      action: 'theme',
+      payload: item.value,
+      section: 'theme',
+      sectionLabel: '外观',
+      label: item.label,
+      hint: mode.value === item.value ? '当前' : undefined,
+      keywords: item.keywords,
+      safe: true,
+      active: mode.value === item.value,
+    })
+  }
+  for (const style of CHART_STYLES) {
+    push({
+      id: `chart:${style.value}`,
+      action: 'chart-style',
+      payload: style.value,
+      section: 'chart',
+      sectionLabel: '图表样式',
+      label: `图表样式：${style.label}`,
+      hint: style.desc,
+      keywords: `图表 样式 ${style.value} ${style.label} ${style.desc}`,
+      safe: true,
+      active: chartStyle.value === style.value,
+    })
+  }
+  return list
+})
+
+function executePaletteCommand(command: PaletteCommand) {
+  switch (command.action) {
+    case 'page':
+      goPage(Number(command.payload))
+      break
+    case 'date-preset':
+      commandDatePreset(Number(command.payload))
+      break
+    case 'open-day':
+      if (command.payload) openDay(command.payload)
+      break
+    case 'history-preset':
+      commandHistoryPreset(Number(command.payload))
+      break
+    case 'scan':
+      if (enabled.value && !scanning.value) void scan()
+      break
+    case 'cancel-scan':
+      void cancelScan()
+      break
+    case 'filter-model':
+      commandFilter('model', command.payload ?? '')
+      break
+    case 'filter-agent':
+      commandFilter('agent', command.payload ?? '')
+      break
+    case 'filter-project':
+      commandFilter('project', command.payload ?? '')
+      break
+    case 'clear-filters':
+      commandClearFilters()
+      break
+    case 'theme':
+      mode.value = command.payload ?? 'auto'
+      break
+    case 'chart-style':
+      chartStyle.value = normalizeChartStyle(command.payload)
+      break
+  }
+}
+
 function next() {
   if (!recent.value?.next_cursor) return
   previous.value.push(cursor.value)
@@ -296,6 +937,8 @@ function hasCurrentData() {
 
 async function refreshGroup() {
   if (page.value !== 0 || invalidRange.value) return
+  // 主查询在途时重新申请完整快照，避免分组抢先返回导致时间轴和摘要属于不同日期。
+  if (refreshing.value) return refresh(true)
   const gGen = ++groupGeneration
   const gen = generation
   const f = {
@@ -337,7 +980,7 @@ async function refreshGroup() {
 async function refresh(force = false) {
   if (force) queryCache.invalidate()
   const gen = ++generation
-  groupGeneration++
+  const gGen = ++groupGeneration
   if (invalidRange.value) {
     loading.value = false
     refreshing.value = false
@@ -451,7 +1094,7 @@ async function refresh(force = false) {
           ? Promise.resolve(undefined)
           : cachedFetch<Summary>(queryKey('overview', fModel), 'overview', fModel),
       ])
-      if (gen !== generation) return
+      if (gen !== generation || gGen !== groupGeneration) return
       status.value = st
       loadedGroup.value = f.group_by
       summary.value = a
@@ -630,21 +1273,59 @@ function selectCell(event: MouseEvent) {
   selection.selectAllChildren(cell)
 }
 
+function overlayOpen() {
+  if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return true
+  const popups = document.querySelectorAll<HTMLElement>(
+    '[role="listbox"], [role="menu"], [aria-haspopup="listbox"][aria-expanded="true"], [aria-haspopup="true"][aria-expanded="true"], [aria-haspopup="menu"][aria-expanded="true"]',
+  )
+  for (const el of popups) {
+    if (el.getClientRects().length > 0) return true
+  }
+  return false
+}
+
+function historyShortcut(event: KeyboardEvent): 'back' | 'forward' | null {
+  if (mac) {
+    if (!event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return null
+    if (event.key === '[') return 'back'
+    if (event.key === ']') return 'forward'
+    return null
+  }
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null
+  if (event.key === 'ArrowLeft') return 'back'
+  if (event.key === 'ArrowRight') return 'forward'
+  return null
+}
+
 function shortcut(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
+  if (event.defaultPrevented || event.isComposing || overlayOpen()) return
   const target = event.target
   if (
-    target instanceof HTMLElement &&
-    target.matches('input:not([type=radio]), textarea, [contenteditable]')
+    target instanceof Element &&
+    target.closest('input:not([type=radio]), textarea, select, [contenteditable]')
   ) return
+  const historyAction = historyShortcut(event)
+  if (historyAction) {
+    if (!event.repeat) {
+      if (historyAction === 'back') goBack()
+      else goForward()
+    }
+    event.preventDefault()
+    return
+  }
   if (event.key === 'Escape') {
     if (warning.value) warning.value = ''
     else if (notice.value) notice.value = ''
     return
   }
   if (event.altKey || event.shiftKey || !(mod === '⌘' ? event.metaKey : event.ctrlKey)) return
+  if (event.key.toLowerCase() === 'k') {
+    if (!event.repeat) openPalette()
+    event.preventDefault()
+    return
+  }
   if (/^[1-5]$/.test(event.key) || event.key === ',') {
-    page.value = event.key === ',' ? 4 : Number(event.key) - 1
+    goPage(event.key === ',' ? 4 : Number(event.key) - 1)
     document.querySelector<HTMLButtonElement>(`nav button[data-page="${page.value}"]`)?.focus()
   } else if (event.key.toLowerCase() === 'r') {
     if (!event.repeat && enabled.value && !scanning.value) void scan()
@@ -654,13 +1335,26 @@ function shortcut(event: KeyboardEvent) {
   event.preventDefault()
 }
 
-watch(page, () => content.value?.scrollTo(0, 0))
-watch(group, refreshGroup)
+watch(group, () => {
+  if (applyingSnapshot) return
+  void refreshGroup()
+})
+watch(page, async () => {
+  pageSwitch.value++
+  await nextTick()
+  updateNavSlide()
+})
+watch(collapsed, async () => {
+  await nextTick()
+  updateNavSlide()
+})
 watch([page, start, end, span, historySpan, filters], (next, prev) => {
+  if (applyingSnapshot) return
   if (
     next[0] !== prev[0] ||
     next[1] !== prev[1] ||
     next[2] !== prev[2] ||
+    next[3] !== prev[3] ||
     next[5] !== prev[5]
   ) {
     resetPage()
@@ -672,8 +1366,18 @@ watch([page, start, end, span, historySpan, filters], (next, prev) => {
 })
 onMounted(async () => {
   window.addEventListener('keydown', shortcut)
+  window.addEventListener('resize', updateNavSlide)
   system.addEventListener('change', themeChanged)
   document.addEventListener('visibilitychange', onVisibility)
+  await nextTick()
+  updateNavSlide()
+  requestAnimationFrame(() => {
+    navReady.value = true
+  })
+  if (navEl.value && typeof ResizeObserver !== 'undefined') {
+    navObserver = new ResizeObserver(() => updateNavSlide())
+    navObserver.observe(navEl.value)
+  }
   await Promise.all([refresh(), loadProjects()])
   if (enabled.value) void scan('', false, true)
   schedule()
@@ -682,8 +1386,10 @@ onUnmounted(() => {
   clearTimeout(timer)
   clearTimeout(msgTimer)
   window.removeEventListener('keydown', shortcut)
+  window.removeEventListener('resize', updateNavSlide)
   system.removeEventListener('change', themeChanged)
   document.removeEventListener('visibilitychange', onVisibility)
+  navObserver?.disconnect()
 })
 </script>
 
@@ -691,7 +1397,13 @@ onUnmounted(() => {
   <div class="shell" :class="{ dark, mac, collapsed }">
     <aside>
       <div v-if="mac" class="window-grip" aria-hidden="true"></div>
-      <nav aria-label="主导航">
+      <nav ref="navEl" aria-label="主导航">
+        <i
+          class="nav-slide"
+          :class="{ ready: navReady }"
+          aria-hidden="true"
+          :style="navSlideStyle"
+        ></i>
         <button
           v-for="(p, i) in pages"
           :key="p"
@@ -699,12 +1411,25 @@ onUnmounted(() => {
           :title="p + '  ' + mod + (i === 4 ? ',' : i + 1)"
           :aria-description="i === 1 ? scanStatus : undefined"
           :aria-current="page === i ? 'page' : undefined"
-          @click="page = i"
+          @click="goPage(i)"
         >
           <component :is="icons[i]" />{{ p }}
           <span v-if="i === 1 && active.length" class="count" aria-hidden="true">{{ active.length }}</span>
         </button>
       </nav>
+      <div class="sidebar-command">
+        <button
+          type="button"
+          class="command-open"
+          aria-label="命令面板"
+          :title="'命令面板  ' + mod + 'K'"
+          @click="openPalette()"
+        >
+          <Command aria-hidden="true" />
+          <span>命令面板</span>
+          <kbd aria-hidden="true">{{ mod }}K</kbd>
+        </button>
+      </div>
       <div class="activity" role="status" aria-atomic="true">
         <span v-if="showScan || notice">
           <template v-if="showScan">
@@ -740,6 +1465,28 @@ onUnmounted(() => {
     </aside>
     <main>
       <header :class="{ intro: firstRun }">
+        <div v-if="!firstRun" class="nav-history">
+          <button
+            type="button"
+            class="icon"
+            aria-label="后退"
+            :title="'后退  ' + (mac ? '⌘[' : 'Alt+←')"
+            :disabled="!canGoBack"
+            @click="goBack()"
+          >
+            <ChevronLeft aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="icon"
+            aria-label="前进"
+            :title="'前进  ' + (mac ? '⌘]' : 'Alt+→')"
+            :disabled="!canGoForward"
+            @click="goForward()"
+          >
+            <ChevronRight aria-hidden="true" />
+          </button>
+        </div>
         <div v-if="!firstRun" class="page-title">
           <h1>{{ pages[page] }}</h1>
           <div v-if="hasDateFilters && span" class="dates">
@@ -767,7 +1514,7 @@ onUnmounted(() => {
             list-label="Agent"
             :options="agentOptions"
             :model-value="filters.agent"
-            @update:model-value="filters = { ...filters, agent: $event }"
+            @update:model-value="setFilter('agent', $event)"
           />
           <SelectFilter
             class="modelselect"
@@ -775,22 +1522,42 @@ onUnmounted(() => {
             list-label="模型"
             :options="modelOptions"
             :model-value="filters.model"
-            @update:model-value="filters = { ...filters, model: $event }"
+            @update:model-value="setFilter('model', $event)"
           />
         </template>
-        <button v-if="showScan" class="action" @click="cancelScan">
-          <Square />停止扫描
-        </button>
         <button
-          v-else-if="enabled"
-          class="action"
-          :title="'重新扫描  ' + mod + 'R\n' + scanStatus"
-          @click="scan()"
+          v-if="partialScan"
+          type="button"
+          class="scan-issue"
+          :title="scanIssueTitle"
+          :aria-label="scanIssueTitle"
+          @click="goPage(1)"
         >
-          <RefreshCw />重新扫描
+          <AlertTriangle aria-hidden="true" /><span>扫描未完成</span>
         </button>
-        <button v-else-if="status && page !== 1 && !firstRun" class="action" @click="page = 1">
-          <Blocks />配置来源
+        <div
+          v-if="!firstRun && status"
+          class="scan-status"
+          :class="{ updated: !!updatedAt, today: updatedToday, busy: showScan }"
+          :title="scanStatus"
+        >
+          <span class="dot" aria-hidden="true"></span>
+          <time v-if="updatedAt" :datetime="updatedIso">
+            <span class="updated-prefix">已更新 </span>{{ updatedAt }}
+          </time>
+          <span v-else>尚未更新</span>
+        </div>
+        <button
+          v-if="!firstRun && enabled"
+          type="button"
+          class="icon scan-refresh"
+          :class="{ active: showScan }"
+          :aria-label="showScan ? '停止扫描' : '重新扫描'"
+          :title="showScan ? '停止扫描' : '重新扫描  ' + mod + 'R\n' + scanStatus"
+          @click="showScan ? cancelScan() : scan()"
+        >
+          <Square v-if="showScan" aria-hidden="true" />
+          <RefreshCw v-else :class="{ spin: scanning }" aria-hidden="true" />
         </button>
       </header>
       <div v-if="invalidRange" role="alert" class="alert">
@@ -801,19 +1568,25 @@ onUnmounted(() => {
         <button v-if="!warning" class="link" @click="refresh(true)">重试</button>
         <button v-else class="icon" aria-label="关闭提示" @click="warning = ''"><X /></button>
       </div>
-      <div v-else-if="page === 1 && status?.coverage === 'partial'" class="alert" role="status">
-        <AlertTriangle />部分来源尚未完成扫描，统计可能不完整
-      </div>
       <div v-if="hasFilters && filters.project" class="chips">
-        <button :title="'移除项目筛选'" @click="clear('project')">
-          <span class="truncate">项目 · {{ label(filters.project === '~' ? null : filters.project, 'project') }}</span>
-          <X />
+        <button
+          type="button"
+          :title="projectPathTitle(filters.project === '~' ? null : filters.project)"
+          :aria-label="'移除项目筛选：' + projectDisplayName(filters.project === '~' ? null : filters.project)"
+          @click="clear('project')"
+        >
+          <span class="truncate">项目 · {{ projectDisplayName(filters.project === '~' ? null : filters.project) }}</span>
+          <X aria-hidden="true" />
         </button>
       </div>
       <section
         ref="content"
         class="content"
-        :class="{ history: page === 3 }"
+        :class="{
+          history: page === 3,
+          'page-in-a': pageSwitch > 0 && pageSwitch % 2 === 1,
+          'page-in-b': pageSwitch > 0 && pageSwitch % 2 === 0,
+        }"
         :aria-label="pages[page]"
         :aria-busy="loading || refreshing"
         @contextmenu="selectCell"
@@ -827,13 +1600,13 @@ onUnmounted(() => {
             <li><CloudOff /><strong>零联网</strong>内置采集和统计离线运行，无需登录。</li>
             <li><FileLock /><strong>原文件只读</strong>只读取授权目录，不修改会话日志。</li>
           </ul>
-          <button class="primary" @click="page = 1">配置第一个来源 <ChevronRight /></button>
+          <button class="primary" @click="goPage(1)">配置第一个来源 <ChevronRight /></button>
         </div>
         <div v-else-if="page === 0 && loading" class="blank" role="status">正在读取用量…</div>
         <div v-else-if="page === 2 && loading" class="blank" role="status">正在读取历史统计…</div>
         <div v-if="page === 3 && recent?.truncated" class="alert" role="status">
           {{ recent.retained_from }} 之前仅保留汇总
-          <button class="link" @click="page = 0">返回总览</button>
+          <button class="link" @click="goPage(0)">返回总览</button>
         </div>
         <KeepAlive :max="6">
           <Overview
@@ -851,9 +1624,15 @@ onUnmounted(() => {
             :names="names"
             :label="label"
             :pending="loadedGroup !== group"
+            :refreshing="refreshing || invalidRange"
             :failed="!!queryError"
+            :api="api"
+            :filters="filters"
+            :coverage="[summary.coverage, daily.coverage, status?.coverage].includes('partial') ? 'partial' : status?.coverage"
             @drill="drill"
             @drill-model="drillOverviewModel"
+            @drill-day="drillDay"
+            @update:chart-style="chartStyle = $event"
           />
           <HistoryStats
             v-else-if="page === 2 && !loading && historyDaily && historyProjects && historyModels"
@@ -868,6 +1647,7 @@ onUnmounted(() => {
             @drill-day="drillHistoryDay"
             @drill-project="drillHistoryProject"
             @drill-model="drillHistoryModel"
+            @drill-month="drillMonth"
           />
           <HistoryTable
             v-else-if="page === 3 && recent?.rows.length"
@@ -910,5 +1690,6 @@ onUnmounted(() => {
         </template>
       </section>
     </main>
+    <CommandPalette ref="palette" :commands="paletteCommands" @select="executePaletteCommand" />
   </div>
 </template>

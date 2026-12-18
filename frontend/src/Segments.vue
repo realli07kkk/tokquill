@@ -45,7 +45,7 @@ i {
   background: var(--raised);
   border-radius: var(--radius);
   box-shadow: var(--switch-shadow);
-  transition: transform 200ms var(--ease-apple);
+  transition: transform 180ms var(--ease-apple);
   will-change: transform;
   pointer-events: none;
 }
@@ -88,7 +88,7 @@ input:focus-visible + span {
 }
 @media (max-width: 1050px) {
   span {
-    padding-inline: 5px;
+    padding-inline: 3px;
   }
 }
 @media (forced-colors: active) {
