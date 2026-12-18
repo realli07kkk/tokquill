@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref, shallowRef, onActivated, onDeactivated, onMounted, computed, watch } from 'vue'
+import { ref, shallowRef, onActivated, onDeactivated, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import {
-  Activity, Blocks, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle, RefreshCw, ShieldCheck,
-  SlidersHorizontal, Trash2, X,
+  Activity, Blocks, ChevronDown, Ellipsis, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle,
+  RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, X,
 } from '@lucide/vue'
 import Segments from './Segments.vue'
 import UsageChart from './UsageChart.vue'
 import { CHART_STYLES, previewChartSample, type ChartStyle } from './chart'
+import { agentIssueMessage, issueMessage } from './issues'
 import {
   time,
   size,
@@ -70,13 +71,78 @@ function directories(a: Agent) {
 }
 // 在目录分隔符后提供换行机会，不向展示或复制的路径插入额外字符。
 const pathParts = (dir: string) => dir.match(/[^/\\]*[/\\]|[^/\\]+$/g) ?? [dir]
-function issueText(a: Agent) {
-  if (a.agent_id === 'builtin.antigravity') {
-    if (a.issue === 'PARTIAL_SCAN') return '已读取会话数据库，旧版 .pb 会话未计入。'
-    if (a.issue === 'UNSUPPORTED_SOURCE') return '请选择含会话数据库的 conversations 目录。旧版 .pb 文件暂不支持。'
+const pad2 = (n: number) => (n < 10 ? '0' + n : String(n))
+const builtinBadges: Record<string, { letter: string; tone: string; shape: string }> = {
+  'builtin.codex': { letter: 'Cx', tone: 'sky', shape: '0' },
+  'builtin.claude-code': { letter: 'Cl', tone: 'clay', shape: '1' },
+  'builtin.icode': { letter: 'iC', tone: 'teal', shape: '2' },
+  'builtin.zcode': { letter: 'Zc', tone: 'grape', shape: '3' },
+  'builtin.deepseek-harness': { letter: 'Dh', tone: 'indigo', shape: '5' },
+  'builtin.antigravity': { letter: 'Ag', tone: 'rose', shape: '4' },
+}
+type AgentBadge = { letter: string; tone: string; shape: string; style?: Record<string, string> }
+// 本地字母徽章：内置来源使用固定配色与轮廓，自定义插件按标识生成独立色相。
+function agentBadge(a: Agent): AgentBadge {
+  const preset = builtinBadges[a.agent_id]
+  if (preset) return preset
+  const first = Array.from((a.name || a.agent_id).trim())[0] ?? '?'
+  const letter = /[a-z]/i.test(first) ? first.toUpperCase() : first
+  let hash = 0
+  for (const ch of a.agent_id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0
+  const hue = hash % 360
+  return {
+    letter,
+    tone: 'custom',
+    shape: String(hash % 6),
+    style: {
+      '--avatar-a': `hsl(${hue} 62% 30%)`,
+      '--avatar-b': `hsl(${(hue + 26) % 360} 70% 48%)`,
+    },
   }
-  if (a.issue === 'SOURCE_CHANGED') return '来源文件正在更新，下次扫描将重试。'
-  return a.issue
+}
+const badgesByAgent = computed(() => {
+  const map = new Map<string, AgentBadge>()
+  for (const a of props.status.agents) map.set(a.agent_id, agentBadge(a))
+  return map
+})
+const badgeOf = (a: Agent) => badgesByAgent.value.get(a.agent_id) ?? agentBadge(a)
+function relativeTime(ms: number, refMs: number) {
+  const diff = Math.max(0, refMs - ms)
+  const sec = Math.floor(diff / 1000)
+  if (sec < 60) return '刚刚'
+  const min = Math.floor(sec / 60)
+  if (min < 60) return min + ' 分钟前'
+  const hour = Math.floor(min / 60)
+  if (hour < 24) return hour + ' 小时前'
+  const days = Math.floor(hour / 24)
+  if (days < 7) return days + ' 天前'
+  const d = new Date(ms)
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+function exactTime(ms: number) {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+const now = ref(Date.now())
+let clock = 0
+function startClock() {
+  stopClock()
+  now.value = Date.now()
+  clock = window.setInterval(() => { now.value = Date.now() }, 30000)
+}
+function stopClock() {
+  if (clock) {
+    window.clearInterval(clock)
+    clock = 0
+  }
+}
+function issueText(a: Agent) {
+  if (!a.issue) return ''
+  return agentIssueMessage(a.agent_id, a.issue) || '扫描出现异常，详情见设置中的授权与扫描诊断。'
+}
+function scanIssueText(agentId: string, s: Status['scans'][number]) {
+  if (s.issue) return agentIssueMessage(agentId, s.issue) || '未知异常'
+  return resultLabels[s.result] || '未知状态'
 }
 function restoreDefault() {
   if (!selectedDefault.value) return
@@ -139,18 +205,25 @@ const scansByAgent = computed(() => {
   }
   return map
 })
-const latestTextByAgent = computed(() => {
-  const map = new Map<string, string>()
+const latestByAgent = computed(() => {
+  const map = new Map<string, { text: string; exact: string; iso: string }>()
   for (const [id, list] of scansByAgent.value) {
     let peak = 0
     for (const r of list) {
       const ms = Number(r.last_success_ms)
       if (ms > peak) peak = ms
     }
-    if (peak > 0) map.set(id, time(String(peak)))
+    if (peak > 0) {
+      map.set(id, {
+        text: relativeTime(peak, now.value),
+        exact: exactTime(peak),
+        iso: new Date(peak).toISOString(),
+      })
+    }
   }
   return map
 })
+const latestOf = (a: Agent) => latestByAgent.value.get(a.agent_id)
 const dirsByAgent = computed(() => {
   const map = new Map<string, { raw: string; parts: string[] }[]>()
   if (!settings.value) return map
@@ -163,6 +236,105 @@ const dirsByAgent = computed(() => {
   }
   return map
 })
+const expandedPaths = ref<Record<string, boolean>>({})
+const pathsFor = (a: Agent) => dirsByAgent.value.get(a.agent_id) ?? []
+// 已启用来源默认只展示首个完整路径，其余目录可展开；未授权前始终展示全部路径。
+function pathsCollapsible(a: Agent) {
+  return a.enabled && a.authorized && pathsFor(a).length > 1
+}
+function visiblePaths(a: Agent) {
+  const dirs = pathsFor(a)
+  if (pathsCollapsible(a) && !expandedPaths.value[a.agent_id]) return dirs.slice(0, 1)
+  return dirs
+}
+function togglePaths(id: string) {
+  expandedPaths.value = { ...expandedPaths.value, [id]: !expandedPaths.value[id] }
+}
+const menuFor = ref('')
+const moreButtons = new Map<string, HTMLButtonElement>()
+function domId(prefix: string, id: string) {
+  return prefix + '-' + id.replace(/[^a-zA-Z0-9_-]/g, '-')
+}
+function setMoreButton(id: string, el: unknown) {
+  if (el instanceof HTMLButtonElement) moreButtons.set(id, el)
+  else moreButtons.delete(id)
+}
+function hasMore(a: Agent, kind: string) {
+  return a.enabled || (kind === 'custom' && a.trusted)
+}
+function menuItems(id: string) {
+  const menu = document.getElementById(domId('source-more', id))
+  return menu ? Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')) : []
+}
+function openMenu(id: string, index = 0) {
+  menuFor.value = id
+  void nextTick(() => {
+    const items = menuItems(id)
+    const target = index < 0 ? items[items.length - 1] : (items[index] ?? items[0])
+    target?.focus()
+  })
+}
+function closeMenu(refocus = false) {
+  const id = menuFor.value
+  if (!id) return
+  menuFor.value = ''
+  if (refocus) void nextTick(() => moreButtons.get(id)?.focus())
+}
+function toggleMenu(id: string) {
+  if (menuFor.value === id) closeMenu()
+  else openMenu(id)
+}
+function runMenu(action: () => void | Promise<void>) {
+  closeMenu()
+  void action()
+}
+function menuKeydown(event: KeyboardEvent, id: string) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    closeMenu(true)
+    return
+  }
+  if (event.key === 'Tab') {
+    closeMenu()
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const items = menuItems(id)
+  if (!items.length) return
+  event.preventDefault()
+  const current = items.indexOf(document.activeElement as HTMLButtonElement)
+  let next = current
+  if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length
+  else if (event.key === 'ArrowUp') next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length
+  else if (event.key === 'Home') next = 0
+  else next = items.length - 1
+  items[next]?.focus()
+}
+function onMenuOutside(event: Event) {
+  if (event.target instanceof Element && event.target.closest('.more')) return
+  closeMenu()
+}
+function onMenuEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !menuFor.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeMenu(true)
+}
+function attachMenuListeners() {
+  document.addEventListener('pointerdown', onMenuOutside, true)
+  document.addEventListener('click', onMenuOutside, true)
+  document.addEventListener('keydown', onMenuEscape, true)
+}
+function detachMenuListeners() {
+  document.removeEventListener('pointerdown', onMenuOutside, true)
+  document.removeEventListener('click', onMenuOutside, true)
+  document.removeEventListener('keydown', onMenuEscape, true)
+}
+watch(menuFor, (id) => {
+  if (id) attachMenuListeners()
+  else detachMenuListeners()
+})
 async function load() {
   try {
     settings.value = await props.api.call('settings')
@@ -171,14 +343,26 @@ async function load() {
     emit('error', e)
   }
 }
-onMounted(() => { void load() })
+onMounted(() => {
+  startClock()
+  void load()
+})
 onActivated(() => {
+  startClock()
   if (!settings.value || settings.value.config.digest !== props.status.digest) {
     void load()
   }
 })
 onDeactivated(() => {
+  stopClock()
+  closeMenu()
+  detachMenuListeners()
   if (dialog.value?.open) dialog.value.close()
+})
+onUnmounted(() => {
+  stopClock()
+  closeMenu()
+  detachMenuListeners()
 })
 async function choose(index = paths.value.length) {
   try {
@@ -267,9 +451,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
   } catch (e) {
     const code = (e as { code?: string })?.code
     if (op === 'enable' && (code === 'SOURCE_DENIED' || code === 'ROOT_OVERLAP')) {
-      directoryError.value = code === 'SOURCE_DENIED'
-        ? '无法访问目录，请更换路径或检查目录权限。'
-        : '目录重复、嵌套或受保护，请核对授权范围。'
+      directoryError.value = issueMessage(code) || '无法保存授权目录，请重试。'
       if (dialog.value && !dialog.value.open) dialog.value.showModal()
     } else {
       dialog.value?.close()
@@ -295,12 +477,21 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         <button v-if="section.kind === 'custom'" :disabled="saving" @click="open('trust')">
           <PackageOpen />导入本地插件
         </button>
-        <span v-else class="muted small">实验性适配 · 开始采集即授权下方所示目录</span>
+        <span v-else class="muted small">实验性适配 · “授权并采集”一次确认下方所示目录并立即扫描，原始文件只读</span>
       </div>
       <div v-for="a in section.items" :key="a.agent_id" class="source" role="group" :aria-label="a.name">
-        <div class="identity">
-          <strong class="selectable">{{ a.name }}</strong>
-          <p v-if="section.kind === 'custom'" class="selectable">{{ a.agent_id }} · v{{ a.version }}</p>
+        <div class="identity source-identity">
+          <span
+            class="avatar"
+            :data-tone="badgeOf(a).tone"
+            :data-shape="badgeOf(a).shape"
+            :style="badgeOf(a).style"
+            aria-hidden="true"
+          >{{ badgeOf(a).letter }}</span>
+          <div class="identity-text">
+            <strong class="selectable">{{ a.name }}</strong>
+            <p v-if="section.kind === 'custom'" class="selectable">{{ a.agent_id }} · v{{ a.version }}</p>
+          </div>
         </div>
         <div class="details grow">
           <div class="state">
@@ -315,15 +506,38 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             </span>
             <span v-if="a.roots !== '0'" class="muted small">{{ a.roots }} 个目录</span>
             <span v-else-if="settings?.default_dirs[a.agent_id]" class="muted small">默认目录</span>
+            <time
+              v-if="latestOf(a)"
+              class="last-success"
+              :datetime="latestOf(a)?.iso"
+              :title="'上次成功：' + (latestOf(a)?.exact ?? '')"
+            >上次成功 {{ latestOf(a)?.text }}</time>
           </div>
           <template v-if="settings">
-            <code class="root" v-for="dir in dirsByAgent.get(a.agent_id)" :key="dir.raw">
-              <template v-for="(part, i) in dir.parts" :key="i">{{ part }}<wbr /></template>
-            </code>
-            <p v-if="a.trusted && !(dirsByAgent.get(a.agent_id)?.length)">默认目录不可用，请手动选择。</p>
+            <div
+              v-if="pathsFor(a).length"
+              :id="domId('source-paths', a.agent_id)"
+              class="paths"
+              :class="{ compact: pathsCollapsible(a) }"
+            >
+              <code class="root" v-for="dir in visiblePaths(a)" :key="dir.raw">
+                <template v-for="(part, i) in dir.parts" :key="i">{{ part }}<wbr /></template>
+              </code>
+              <button
+                v-if="pathsCollapsible(a)"
+                type="button"
+                class="link path-toggle"
+                :aria-expanded="!!expandedPaths[a.agent_id]"
+                :aria-controls="domId('source-paths', a.agent_id)"
+                @click="togglePaths(a.agent_id)"
+              >
+                <ChevronDown :class="{ flipped: !expandedPaths[a.agent_id] }" />
+                {{ expandedPaths[a.agent_id] ? '收起目录' : '展开其余 ' + (pathsFor(a).length - 1) + ' 个目录' }}
+              </button>
+            </div>
+            <p v-if="a.trusted && !pathsFor(a).length">默认目录不可用，请手动选择。</p>
           </template>
-          <p v-if="a.issue" class="issue selectable" :title="a.issue">{{ issueText(a) }}</p>
-          <p v-else-if="latestTextByAgent.get(a.agent_id)">上次成功 {{ latestTextByAgent.get(a.agent_id) }}</p>
+          <p v-if="a.issue" class="issue selectable">{{ issueText(a) }}</p>
         </div>
         <div class="actions">
           <button
@@ -340,26 +554,58 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
             <FolderOpen />{{ a.enabled ? '管理目录' : '修改路径' }}
           </button>
           <button
-            v-if="a.trusted && (!a.enabled || !a.authorized) && (dirsByAgent.get(a.agent_id)?.length)"
+            v-if="a.trusted && (!a.enabled || !a.authorized) && pathsFor(a).length"
             class="primary"
             :disabled="saving || busy"
-            :title="'授权所示目录并开始采集 ' + a.name"
+            :title="'一键授权并采集 ' + a.name"
             @click="start(a)"
-          >开始采集</button>
-          <button v-if="a.enabled" :disabled="saving" @click="apply('disable', a.agent_id)">
-            停用
-          </button>
-          <button
-            v-if="section.kind === 'custom' && a.trusted"
-            :disabled="saving"
-            @click="open('revoke', a)"
-            class="link danger"
-          >撤销信任</button>
+          >授权并采集</button>
+          <div v-if="hasMore(a, section.kind)" class="more">
+            <button
+              :ref="(el) => setMoreButton(a.agent_id, el)"
+              type="button"
+              class="icon more-trigger"
+              aria-haspopup="menu"
+              :aria-expanded="menuFor === a.agent_id"
+              :aria-controls="menuFor === a.agent_id ? domId('source-more', a.agent_id) : undefined"
+              aria-label="更多操作"
+              :title="'更多操作：' + a.name"
+              :disabled="saving"
+              @click="toggleMenu(a.agent_id)"
+              @keydown.down.prevent="openMenu(a.agent_id)"
+              @keydown.up.prevent="openMenu(a.agent_id, -1)"
+            ><Ellipsis /></button>
+            <div
+              v-if="menuFor === a.agent_id"
+              :id="domId('source-more', a.agent_id)"
+              class="menu"
+              role="menu"
+              :aria-label="'更多操作：' + a.name"
+              @keydown="menuKeydown($event, a.agent_id)"
+            >
+              <button
+                v-if="a.enabled"
+                type="button"
+                role="menuitem"
+                :disabled="saving"
+                @click="runMenu(() => apply('disable', a.agent_id))"
+              >停用</button>
+              <button
+                v-if="section.kind === 'custom' && a.trusted"
+                type="button"
+                role="menuitem"
+                class="danger"
+                :disabled="saving"
+                @click="runMenu(() => open('revoke', a))"
+              >撤销信任</button>
+            </div>
+          </div>
         </div>
       </div>
       <div v-if="section.kind === 'custom'" class="plugins">
         <p v-if="!section.items.length">尚未导入插件。可选择支持 NDJSON v1 的本地插件目录。</p>
         <p><ShieldCheck />导入时只检查文件。信任并启用后，插件以当前用户权限运行。</p>
+        <p class="muted small">“授权并采集”会一次确认下方所示目录并立即扫描；不会修改原始日志。</p>
       </div>
     </section>
   </div>
@@ -474,15 +720,29 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
     <section class="card">
       <div class="group-head"><h2><Activity />授权与扫描诊断</h2></div>
       <div class="source diagnostic" v-for="a in status.agents" :key="a.agent_id">
-        <div class="identity">
-          <strong>{{ a.name }}</strong>
-          <p>{{ a.roots }} 个目录 · {{ a.authorized ? '已授权' : '未授权' }}</p>
+        <div class="identity diagnostic-identity">
+          <span
+            class="avatar"
+            :data-tone="badgeOf(a).tone"
+            :data-shape="badgeOf(a).shape"
+            :style="badgeOf(a).style"
+            aria-hidden="true"
+          >{{ badgeOf(a).letter }}</span>
+          <div class="identity-text">
+            <strong>{{ a.name }}</strong>
+            <p>{{ a.roots }} 个目录 · {{ a.authorized ? '已授权' : '未授权' }}</p>
+            <p v-if="a.issue" class="issue diagnostic-issue" :title="'诊断代码：' + a.issue">
+              {{ agentIssueMessage(a.agent_id, a.issue) || '未知异常' }}
+              <code class="issue-code">{{ a.issue }}</code>
+            </p>
+          </div>
         </div>
         <div class="details grow">
           <p
             v-for="(s, i) in (scansByAgent.get(a.agent_id) ?? [])"
             :key="i"
-            class="selectable"
+            class="scan-line selectable"
+            :title="s.issue ? '诊断代码：' + s.issue : '扫描状态：' + (resultLabels[s.result] || '未知状态')"
           >
             <span
               class="badge"
@@ -490,8 +750,10 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
                 active: !s.issue && s.result === 'success',
                 pending: s.issue || ['failed', 'partial', 'interrupted'].includes(s.result),
               }"
-            >{{ s.issue || resultLabels[s.result] || s.result }}</span>
-            · 新增 {{ number(s.inserted) }} · 跳过 {{ number(s.skipped) }}
+              :title="s.issue ? '诊断代码：' + s.issue : undefined"
+            >{{ scanIssueText(a.agent_id, s) }}</span>
+            <span class="muted small">· 新增 {{ number(s.inserted) }} · 跳过 {{ number(s.skipped) }}</span>
+            <code v-if="s.issue" class="issue-code" :title="'诊断代码：' + s.issue">{{ s.issue }}</code>
           </p>
         </div>
         <button v-if="a.enabled && a.authorized" :disabled="busy" @click="open('rescan', a)">
@@ -667,6 +929,9 @@ section {
   gap: var(--space);
   padding-block: 16px;
 }
+.source:not(.diagnostic) {
+  align-items: flex-start;
+}
 .diagnostic {
   padding-block: 11px;
 }
@@ -674,8 +939,23 @@ section {
   width: 20%;
   overflow-wrap: anywhere;
 }
+.source-identity, .diagnostic-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.diagnostic-identity {
+  gap: 8px;
+}
+.identity-text {
+  min-width: 0;
+}
 .identity strong {
   font-size: var(--label);
+}
+.identity-text strong {
+  display: block;
+  line-height: 1.35;
 }
 .diagnostic strong {
   font-size: var(--body);
@@ -689,6 +969,9 @@ p:not(:first-child) {
 }
 .issue {
   color: var(--amber);
+}
+.source .issue {
+  margin-top: 6px;
 }
 .state, .actions {
   flex-wrap: wrap;
@@ -721,12 +1004,136 @@ p:not(:first-child) {
   color: var(--amber);
   background: var(--warn);
 }
+.avatar {
+  --avatar-a: #334155;
+  --avatar-b: #0f766e;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: linear-gradient(140deg, var(--avatar-a), var(--avatar-b));
+  color: #fff;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 26%), 0 2px 6px rgb(0 0 0 / 12%);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.avatar[data-tone='sky'] { --avatar-a: #0b5fa5; --avatar-b: #2b8fd6; }
+.avatar[data-tone='clay'] { --avatar-a: #a33c12; --avatar-b: #d17b2a; }
+.avatar[data-tone='teal'] { --avatar-a: #0c5f58; --avatar-b: #2ba395; }
+.avatar[data-tone='grape'] { --avatar-a: #4f2fa3; --avatar-b: #8a6fe0; }
+.avatar[data-tone='indigo'] { --avatar-a: #1a3f93; --avatar-b: #4677d6; }
+.avatar[data-tone='rose'] { --avatar-a: #8f1f37; --avatar-b: #d6546f; }
+.avatar[data-shape='0'] { border-radius: 11px 4px 11px 11px; }
+.avatar[data-shape='1'] { border-radius: 50% 50% 50% 10px; }
+.avatar[data-shape='2'] { border-radius: 4px 11px 11px 11px; }
+.avatar[data-shape='3'] { border-radius: 11px 11px 4px 11px; }
+.avatar[data-shape='4'] { border-radius: 50%; }
+.avatar[data-shape='5'] { border-radius: 11px 11px 11px 4px; }
+.diagnostic .avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 0.625rem;
+}
+.last-success {
+  color: var(--muted);
+  font-size: var(--caption);
+  white-space: nowrap;
+}
+.paths {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  max-width: 100%;
+  margin-top: 6px;
+}
+.paths.compact {
+  padding: 5px 8px;
+  border-radius: var(--radius);
+  background: var(--well);
+}
+.paths .root {
+  margin-top: 0;
+  max-width: 100%;
+}
+.path-toggle {
+  height: 24px;
+  padding: 0 2px;
+  gap: 2px;
+  font-size: var(--caption);
+}
+.path-toggle svg {
+  width: 12px;
+  height: 12px;
+  transition: transform 120ms ease;
+}
+.path-toggle svg.flipped {
+  transform: rotate(-90deg);
+}
 .source .actions {
   justify-content: flex-end;
   max-width: 44%;
 }
 .actions .danger {
   padding-inline: 6px;
+}
+.more {
+  position: relative;
+  display: inline-flex;
+}
+.more-trigger[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--text);
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 132px;
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  box-shadow: var(--float-shadow);
+}
+.menu button {
+  width: 100%;
+  height: 30px;
+  justify-content: flex-start;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--body);
+}
+.menu button:enabled:hover {
+  background: var(--hover);
+}
+.menu .danger {
+  color: var(--danger);
+}
+.scan-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.issue-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--well);
+  color: var(--muted);
+  font-size: var(--caption);
 }
 .plugins {
   padding: 14px 0 16px;
