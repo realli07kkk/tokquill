@@ -177,6 +177,9 @@ const dotRadius = computed(() => (props.slots.length > 20 ? 2.2 : 3))
 const activeItem = computed(() =>
   props.activeIndex != null ? layout.value.items[props.activeIndex] : undefined,
 )
+const peakItem = computed(() =>
+  stats.value.peakIndex >= 0 ? layout.value.items[stats.value.peakIndex] : undefined,
+)
 
 const svgEl = ref<SVGSVGElement>()
 let svgRect: DOMRect | null = null
@@ -393,10 +396,6 @@ function onKey(event: KeyboardEvent, index: number) {
               text-anchor="middle"
               class="unknown-mark"
             >—</text>
-            <g v-if="item.isPeak" :transform="`translate(${item.cx}, ${Math.max(10, item.y - 9)})`" aria-hidden="true">
-              <rect x="-18" y="-7.5" width="36" height="14" rx="7" :fill="palette.accent" />
-              <text x="0" y="2.5" text-anchor="middle" class="peak-badge">MAX</text>
-            </g>
             <text
               v-if="item.showTick"
               :x="item.cx"
@@ -430,6 +429,18 @@ function onKey(event: KeyboardEvent, index: number) {
             class="req-dot active"
             :style="activeItem ? { transform: `translate(${activeItem.cx}px, ${activeItem.evY}px)` } : undefined"
           />
+        </g>
+
+        <!-- 峰值角标（置顶渲染于柱体与折线之上，避免被请求数折线遮挡） -->
+        <g
+          v-if="peakItem"
+          class="peak-layer"
+          :class="{ dimmed: activeIndex != null && activeIndex !== peakItem.i }"
+          :transform="`translate(${peakItem.cx}, ${Math.max(10, peakItem.y - 9)})`"
+          aria-hidden="true"
+        >
+          <rect x="-18" y="-7.5" width="36" height="14" rx="7" :fill="palette.accent" />
+          <text x="0" y="2.5" text-anchor="middle" class="peak-badge">MAX</text>
         </g>
 
         <!-- 交互与键盘焦点热区（事件委托） -->
@@ -582,6 +593,13 @@ function onKey(event: KeyboardEvent, index: number) {
 .unknown-mark {
   fill: var(--muted);
   font-size: 11px;
+}
+.peak-layer {
+  pointer-events: none;
+  transition: opacity 90ms ease;
+}
+.peak-layer.dimmed {
+  opacity: 0.34;
 }
 .peak-badge {
   fill: #fff;

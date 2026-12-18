@@ -89,6 +89,18 @@ try {
   assert.deepEqual(await overflow('.content'), [0, 0])
   assert.deepEqual(await overflow('.breakdown'), [0, 0])
   assert.equal(await page.locator('.overview .card').count(), 4)
+  const distRadios = page.getByRole('radiogroup', { name: '用量分组' }).getByRole('radio')
+  assert.deepEqual(
+    await distRadios.evaluateAll((els) => els.map((el) => el.parentElement.innerText.trim())),
+    ['模型', 'Agent', '项目'],
+  )
+  assert(await distRadios.first().isChecked(), '用量分布默认第一个应为模型')
+  assert.equal(await page.locator('.breakdown thead th').first().innerText(), '模型')
+  assert.match(await page.locator('.breakdown tbody').innerText(), /gpt-test/)
+  await distRadios.nth(1).check()
+  assert.equal(await page.locator('.breakdown thead th').first().innerText(), 'Agent')
+  assert.match(await page.locator('.breakdown tbody').innerText(), /Codex/)
+  await distRadios.first().check()
   assert.equal(await page.locator('.model-dist .model-bar i').count(), 2)
   assert.equal(await page.locator('.model-dist .model-row').count(), 2)
   assert.equal(await page.locator('.summary dd').count(), 4)
@@ -104,6 +116,15 @@ try {
   assert.deepEqual(await page.locator('.chart .axis-text').allTextContents(), ['160万', '80万', '0'])
   assert.equal(await page.locator('.chart h2').innerText(), '今日分时用量')
   assert.equal(await page.locator('.chart').getAttribute('data-chart-style'), 'pulse')
+  const peakAboveReq = await page.evaluate(() => {
+    const svg = document.querySelector('.chart svg')
+    const peak = svg.querySelector('.peak-layer')
+    const reqLine = svg.querySelector('.req-line')
+    const reqDots = [...svg.querySelectorAll('.req-dot')]
+    const after = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING))
+    return after(reqLine, peak) && reqDots.every((dot) => after(dot, peak))
+  })
+  assert(peakAboveReq, 'MAX 峰值角标应渲染在请求数折线与数据点之上')
   const bars = page.locator('.chart .slot-zone')
   assert.equal(await bars.count(), 24)
   const settled = (locator) => locator.evaluate((el) =>
@@ -114,6 +135,7 @@ try {
   await tooltip.waitFor()
   await settled(page.locator('.chart'))
   assert.equal(await css('.col:not(.selected)', 'opacity'), '0.34')
+  assert.equal(await css('.peak-layer', 'opacity'), '0.34')
   const firstBar = await page.locator('.chart .bar').first().boundingBox()
   assert(firstBar.x + firstBar.width < (await tooltip.boundingBox()).x)
   await page.mouse.move(0, 0)
@@ -123,6 +145,7 @@ try {
   assert(await bars.last().evaluate((el) => el === document.activeElement))
   assert.match(await tooltip.innerText(), /133\.68 万 token/)
   await settled(page.locator('.chart'))
+  assert.equal(await css('.peak-layer', 'opacity'), '1')
   const lastBar = await page.locator('.chart .bar').last().boundingBox()
   const tipBox = await tooltip.boundingBox()
   assert(tipBox.x + tipBox.width < lastBar.x, '键盘详情不遮住末柱')
