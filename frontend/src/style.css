@@ -565,24 +565,6 @@ header:has(.dates.custom) {
   overscroll-behavior: contain;
   contain: layout style;
 }
-.content.page-in-a {
-  animation: page-in-a 150ms var(--ease-apple);
-}
-.content.page-in-b {
-  animation: page-in-b 150ms var(--ease-apple);
-}
-@keyframes page-in-a {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-}
-@keyframes page-in-b {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-}
 .blank {
   justify-content: center;
   padding: 40px 12px;

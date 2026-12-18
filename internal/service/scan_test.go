@@ -201,3 +201,111 @@ func TestMixedConversationCoverage(t *testing.T) {
 		t.Fatal("file scan did not update coverage", err)
 	}
 }
+
+func TestWarmScanRetainsRewrittenGeneration(t *testing.T) {
+	s, dir := setup(t)
+	s.EnableCache()
+	defer s.Close()
+	path := filepath.Join(dir, "session.jsonl")
+	stamp := time.Now().Add(-time.Hour)
+	write := func(id string, appendLine bool) {
+		flag := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if appendLine {
+			flag = os.O_WRONLY | os.O_APPEND
+		}
+		f, err := os.OpenFile(path, flag, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(`{"type":"assistant","requestId":"` + id + `","timestamp":"2026-01-01T00:00:00Z","message":{"id":"` + id + `","model":"test","role":"assistant","stop_reason":"end_turn","usage":{"output_tokens":7}}}` + "\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		stamp = stamp.Add(10 * time.Second)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan := func(want int64) {
+		t.Helper()
+		r, e := s.Do(t.Context(), Request{Op: "rescan"})
+		if e != nil {
+			t.Fatal(e)
+		}
+		state(t, s)
+		counts := r.(Report).Results[0].Counts
+		if counts.Inserted != want || counts.Duplicates != 0 {
+			t.Fatalf("expected %d fresh events: %+v", want, counts)
+		}
+	}
+	for _, id := range []string{"original", "replacement", "another"} {
+		write(id, false)
+		scan(1)
+		scan(0)
+		if id == "replacement" {
+			s.Close()
+			s.EnableCache()
+			scan(0)
+		}
+		write(id+"-extra", true)
+		scan(1)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	scan(0)
+	db, err := sql.Open("sqlite", filepath.Join(s.Config.Work, "usage.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err = db.QueryRow("SELECT count(*) FROM source_checkpoints").Scan(&n); err != nil || n != 0 {
+		t.Fatal("stale checkpoints", n, err)
+	}
+}
+
+func TestDesktopDetectsOtherWritersAndDropsDisabledCaches(t *testing.T) {
+	s, dir := setup(t)
+	s.EnableCache()
+	defer s.Close()
+	writeText(t, filepath.Join(dir, "sample.jsonl"), `{"type":"user","cwd":"/work/synthetic","sessionId":"s"}`+"\n")
+	rescan := func(service *Service) Report {
+		t.Helper()
+		v, err := service.Do(t.Context(), Request{Op: "rescan"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(Report)
+	}
+	rescan(s)
+	status := state(t, s)
+	if rescan(s).ExternalChange {
+		t.Fatal("own writes treated as external")
+	}
+	other := &Service{Config: s.Config, Registry: s.Registry, Now: s.Now}
+	rescan(other)
+	if !rescan(s).ExternalChange || rescan(s).ExternalChange {
+		t.Fatal("external change should invalidate exactly once")
+	}
+	if _, err := s.Do(t.Context(), Request{Op: "projects"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.rt.scanCaches) != 1 || len(s.rt.projEntries) != 1 {
+		t.Fatal("missing warm caches")
+	}
+	for _, entry := range s.rt.projEntries {
+		if entry.key == "" || entry.pairs != nil {
+			t.Fatal("single path not compacted")
+		}
+	}
+	if _, err := s.Do(t.Context(), Request{Op: "disable", ID: "builtin.claude-code", Digest: status.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.rt.scanCaches) != 0 || len(s.rt.projEntries) != 0 {
+		t.Fatal("disabled source retained")
+	}
+}

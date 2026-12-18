@@ -77,3 +77,58 @@ func TestWorkerPanicIsolation(t *testing.T) {
 		t.Fatalf("bridge died after worker panic: %s", second)
 	}
 }
+
+func TestAggregateWaitersAndReservedReads(t *testing.T) {
+	b := Bridge{ctx: t.Context(), pending: map[string]*task{}, read: make(chan *task, 1), aggregate: make(chan *task, 1)}
+	req := service.Request{Op: "overview"}
+	req.Filter.Group = "model"
+	a, e := b.enqueue(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req.Filter.Cursor = "other-page"
+	req.Filter.Limit = 50
+	same, e := b.enqueue(req)
+	if e != nil || same != a {
+		t.Fatal("catalog split across pages", e)
+	}
+	if _, e := b.enqueue(service.Request{Op: "dashboard"}); e != core.Busy {
+		t.Fatal("shared aggregate limit", e)
+	}
+	recent, e := b.enqueue(service.Request{Op: "recent"})
+	if e != nil {
+		t.Fatal("starved recent", e)
+	}
+	defer b.release(recent)
+	b.release(a)
+	if same.ctx.Err() != nil {
+		t.Fatal("cancelled another caller")
+	}
+	b.release(same)
+	if a.ctx.Err() == nil {
+		t.Fatal("obsolete query was not cancelled")
+	}
+}
+
+func TestWriteSeparatesInFlightSnapshots(t *testing.T) {
+	b := Bridge{ctx: t.Context(), pending: map[string]*task{}, read: make(chan *task, 2), write: make(chan *task, 1)}
+	req := service.Request{Op: "status"}
+	old, err := b.enqueue(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := b.enqueue(service.Request{Op: "rescan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.finish(write)
+	fresh, err := b.enqueue(req)
+	if err != nil || fresh == old || old.ctx.Err() != nil {
+		t.Fatal("old snapshot was reused or interrupted", err)
+	}
+	b.finish(old)
+	if b.pending[fresh.key] != fresh {
+		t.Fatal("old snapshot displaced a newer one")
+	}
+	b.finish(fresh)
+}

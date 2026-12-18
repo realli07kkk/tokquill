@@ -1,5 +1,7 @@
 # 构建、安装与验收
 
+每次变更先按[性能回归与交付判定](performance-regression.md)采集基线，在更新安装版或进入发布验收前完成最终对照。
+
 依赖准备阶段可使用网络，应用运行不需要开发服务器。使用 Go 1.27.4、Node 26、npm 11 和 Wails CLI v3.1.0。编译 macOS 应安装 Xcode 和命令行工具。依赖由 go.sum 与 frontend/package-lock.json 锁定。
 
 ## 两个平台的准备

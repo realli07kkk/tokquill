@@ -127,6 +127,14 @@ func (s *Session) Touch(src core.Source) {
 	s.seen[[2]string{src.Key, src.Generation}] = true
 }
 
+// SeenSources 包含已打开及走快速路径的每一代来源。
+func (s *Session) SeenSources() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.seen)
+}
+
 // PruneStaleCheckpoints 仅在整目录扫描完全成功后清理不再存在于磁盘的旧游标，避免游标表无限增长。
 func (s *Session) PruneStaleCheckpoints(ctx context.Context) error {
 	rows, err := s.db.read.QueryContext(ctx, `SELECT source_key,generation FROM source_checkpoints WHERE agent_id=? AND root_id=?`, s.agent.ID, s.root)

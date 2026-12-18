@@ -19,7 +19,7 @@ type PaletteCommand = {
 }
 
 const props = defineProps<{ commands: PaletteCommand[] }>()
-const emit = defineEmits<{ select: [command: PaletteCommand] }>()
+const emit = defineEmits<{ select: [command: PaletteCommand]; closed: [] }>()
 
 const dialog = ref<HTMLDialogElement>()
 const input = ref<HTMLInputElement>()
@@ -159,10 +159,13 @@ function open() {
 }
 
 function close() {
-  if (dialog.value?.open) dialog.value.close()
+  if (!dialog.value?.open) return
+  dialog.value.close()
+  emit('closed')
 }
 
 function onClosed() {
+  if (dialog.value?.open) return
   const target = lastFocus
   lastFocus = null
   void nextTick(() => {
@@ -249,7 +252,7 @@ defineExpose({ open, close })
               :aria-disabled="item.cmd.disabled || undefined"
               :title="item.cmd.title"
               @mousedown.prevent
-              @pointermove="hover(item)"
+              @pointerenter="hover(item)"
               @click="choose(item.cmd)"
             >
               <span class="palette-option-label">{{ item.cmd.label }}</span>

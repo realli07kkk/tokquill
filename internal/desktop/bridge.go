@@ -22,16 +22,16 @@ type task struct {
 	out     cli.Envelope
 }
 type Bridge struct {
-	s                  *service.Service
-	ctx                context.Context
-	cancel             context.CancelFunc
-	wg                 sync.WaitGroup
-	mu                 sync.Mutex
-	pending            map[string]*task
-	read, write, projs chan *task
-	pick               func() string
-	stopScan           context.CancelFunc
-	inserted           atomic.Int64
+	s                             *service.Service
+	ctx                           context.Context
+	cancel                        context.CancelFunc
+	wg                            sync.WaitGroup
+	mu                            sync.Mutex
+	pending                       map[string]*task
+	read, write, projs, aggregate chan *task
+	pick                          func() string
+	stopScan                      context.CancelFunc
+	inserted                      atomic.Int64
 }
 
 func New(s *service.Service, pick func() string) (*Bridge, func()) {
@@ -40,17 +40,19 @@ func New(s *service.Service, pick func() string) (*Bridge, func()) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
-		s:       s,
-		ctx:     ctx,
-		cancel:  cancel,
-		pending: map[string]*task{},
-		read:    make(chan *task, 32),
-		write:   make(chan *task, 32),
-		projs:   make(chan *task, 8),
-		pick:    pick,
+		s:         s,
+		ctx:       ctx,
+		cancel:    cancel,
+		pending:   map[string]*task{},
+		read:      make(chan *task, 32),
+		write:     make(chan *task, 32),
+		projs:     make(chan *task, 8),
+		aggregate: make(chan *task, 32),
+		pick:      pick,
 	}
-	// 读队列并发执行，匹配只读连接池；项目路径映射与扫描各自独立隔离，避免队头阻塞。
-	for range 4 {
+	// 统计最多占用两个读工作协程，为状态、明细和配置保留独立执行位置。
+	for range 2 {
+		b.wg.Go(func() { b.worker(b.aggregate) })
 		b.wg.Go(func() { b.worker(b.read) })
 	}
 	b.wg.Go(func() { b.worker(b.write) })
@@ -91,18 +93,29 @@ func (b *Bridge) worker(q chan *task) {
 				return
 			}
 			t.out = b.runTask(t)
-			b.mu.Lock()
-			if t.key != "" && b.pending[t.key] == t {
-				delete(b.pending, t.key)
-			}
-			if t.cancel != nil {
-				t.cancel()
-			}
-			close(t.done)
-			b.mu.Unlock()
+			b.finish(t)
 		}
 	}
 }
+
+func (b *Bridge) finish(t *task) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch t.req.Op {
+	case "rescan", "enable", "enable-default", "disable", "trust", "revoke", "interval":
+		// 扫描即使中止，也可能已有提交。新请求不能接手写入前的在途快照。
+		clear(b.pending)
+	default:
+		if t.key != "" && b.pending[t.key] == t {
+			delete(b.pending, t.key)
+		}
+	}
+	if t.cancel != nil {
+		t.cancel()
+	}
+	close(t.done)
+}
+
 func (b *Bridge) scan(req service.Request) cli.Envelope {
 	ctx, stop := context.WithCancel(b.ctx)
 	b.mu.Lock()
@@ -111,7 +124,14 @@ func (b *Bridge) scan(req service.Request) cli.Envelope {
 	b.mu.Unlock()
 	defer func() { stop(); b.mu.Lock(); b.stopScan = nil; b.mu.Unlock() }()
 	ctx = service.WithOnInsert(ctx, func(n int64) { b.inserted.Add(n) })
-	return cli.Wrap(b.s.Do(ctx, req))
+	data, err := b.s.Do(ctx, req)
+	if report, ok := data.(service.Report); ok {
+		return cli.Wrap(struct {
+			service.Report
+			External bool `json:"external_change"`
+		}{report, report.ExternalChange}, err)
+	}
+	return cli.Wrap(data, err)
 }
 func (b *Bridge) stopCurrent() {
 	b.mu.Lock()
@@ -131,17 +151,17 @@ func (b *Bridge) enqueue(req service.Request) (*task, error) {
 	switch req.Op {
 	case "rescan":
 		queue = b.write
-	case "projects":
-		if b.projs != nil {
+	case "projects", "overview", "dashboard", "recent", "status", "agents", "settings":
+		if req.Op == "projects" && b.projs != nil {
 			queue = b.projs
 		}
-		raw, _ := json.Marshal(req)
-		key = string(raw)
-		if t := b.pending[key]; t != nil {
-			t.waiters++
-			return t, nil
+		if (req.Op == "overview" || req.Op == "dashboard") && b.aggregate != nil {
+			queue = b.aggregate
 		}
-	case "overview", "recent", "status", "agents", "settings":
+		if req.Op == "overview" || req.Op == "dashboard" {
+			req.Filter.Cursor = ""
+			req.Filter.Limit = 0
+		}
 		raw, _ := json.Marshal(req)
 		key = string(raw)
 		if t := b.pending[key]; t != nil {

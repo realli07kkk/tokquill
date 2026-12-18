@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -140,6 +141,28 @@ func clean(b []byte, pos int64) []byte {
 	return bytes.TrimSpace(b)
 }
 
+// 只复用固定大小的读缓冲。归还时覆盖缓冲并解除对原文件的引用。
+var scanBuffers = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 65536) }}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func borrowBuffer(input io.Reader) *bufio.Reader {
+	r := scanBuffers.Get().(*bufio.Reader)
+	r.Reset(input)
+	return r
+}
+func releaseBuffer(r *bufio.Reader) {
+	r.Reset(zeroReader{})
+	_, _ = r.Peek(r.Size())
+	r.Reset(nil)
+	scanBuffers.Put(r)
+}
+
 // ScanFile 按完整行续读一个明文文件，供混合存储的来源在选定文件后调用。
 func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) (retErr error) {
 	f, size, src := file.File, file.Size, file.Source
@@ -155,7 +178,8 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) (retErr er
 		if cache == nil || stamp.ModTimeNs == 0 {
 			return
 		}
-		if retErr == nil {
+		// 派生代依赖之前的边界链。只 Touch 初始代会把有效的后续游标误删。
+		if retErr == nil && src.Generation == file.Source.Generation {
 			cache.Record(file.Source, stamp)
 		} else {
 			cache.Delete(file.Source)
@@ -210,7 +234,8 @@ func (a JSONL) ScanFile(ctx context.Context, s agent.Sink, file File) (retErr er
 			return core.Code("INCOMPATIBLE_STATE")
 		}
 	}
-	rd := bufio.NewReaderSize(io.NewSectionReader(f, at, size-at), 65536)
+	rd := borrowBuffer(io.NewSectionReader(f, at, size-at))
+	defer releaseBuffer(rd)
 	var batch core.Batch
 	flush := func() error {
 		if at == cp.Cursor.Offset() {
@@ -278,7 +303,8 @@ func Lines(ctx context.Context, input io.Reader, consume func([]byte) error) err
 
 // Lines 与明文路径共享超长行筛选规则。被确认可跳过的行不交给解析器。
 func (a JSONL) Lines(ctx context.Context, input io.Reader, consume func([]byte) error) error {
-	rd := bufio.NewReaderSize(input, 65536)
+	rd := borrowBuffer(input)
+	defer releaseBuffer(rd)
 	var at int64
 	for {
 		if err := ctx.Err(); err != nil {

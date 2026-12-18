@@ -12,10 +12,10 @@ import {
   tzOffset,
   unitSlotWidth,
   value,
-  type Backend,
   type Bucket,
   type Summary,
 } from './data'
+import type { Filter } from '../bindings/github.com/realli07kkk/tokquill/internal/storage/models'
 import type { ChartStyle } from './chart'
 import { copyText } from './detail'
 import {
@@ -25,6 +25,7 @@ import {
   planComparison,
   type OverviewComparison,
 } from './comparison'
+import { useWindowedRows } from './windowed'
 import Segments from './Segments.vue'
 import UsageChart from './UsageChart.vue'
 import ModelDistribution from './ModelDistribution.vue'
@@ -44,7 +45,8 @@ const props = defineProps<{
   label: (key: string | null, by: string) => string | null
   pending: boolean
   failed: boolean
-  api?: Backend
+  readSummary: (filter: Filter, signal: AbortSignal) => Summary | Promise<Summary>
+  loadedGroup: string
   filters?: { agent: string; project: string; model: string }
   coverage?: string
   refreshing?: boolean
@@ -160,48 +162,49 @@ async function copyTotal() {
 }
 
 const rowPalette = ['var(--m-0)', 'var(--m-1)', 'var(--m-2)', 'var(--m-3)', 'var(--m-4)', 'var(--m-5)']
-const groupRows = computed(() => {
-  const summaryTotal = value(props.summary)
-  const rawRows = [...props.summary.groups]
+const sortedGroups = computed(() =>
+  [...props.summary.groups]
     .sort((a, b) => {
       const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
       return diff === 0n ? 0 : diff > 0n ? 1 : -1
-    })
-    .map((b, index) => {
-      const lbl = props.label(b.key, props.group)
-      const total = value(b)
-      const pct = ratio(total, summaryTotal)
-      return {
-        bucket: b,
-        key: b.key ?? -1,
-        label: lbl,
-        title: lbl || b.key || undefined,
-        color: rowPalette[Math.min(index, rowPalette.length - 1)],
-        events: number(b.event_count),
-        cells: metricKeys.map((m) => {
-          const raw = value(b, m)
-          return {
-            key: m,
-            ...tokenParts(raw),
-            tip: exactTip(raw),
-            note: note(b, m),
-            unitSlot: '',
-          }
-        }),
-        shareScale: pct / 100,
-        shareLabel:
-          total == null || summaryTotal == null || summaryTotal === '0' ? '—' : pct.toFixed(1) + '%',
-      }
-    })
-  const slots = metricKeys.map((_, idx) =>
-    unitSlotWidth(rawRows.map((r) => r.cells[idx].unit)),
-  )
-  for (const row of rawRows) {
-    for (let i = 0; i < row.cells.length; i++) row.cells[i].unitSlot = slots[i]
-  }
-  return rawRows
+    }),
+)
+const { target: groupBody, view: groups, keydown: groupKey } = useWindowedRows(sortedGroups, 38)
+// 统一保留整列单位宽度，滚动时数字不左右跳动。
+const slots = computed(() => metricKeys.map(m =>
+  unitSlotWidth(sortedGroups.value.map(row => tokenParts(value(row, m)).unit)),
+))
+const groupRows = computed(() => {
+  const summaryTotal = value(props.summary)
+  return groups.value.rows.map((b, index) => {
+    const lbl = props.label(b.key, props.loadedGroup)
+    const total = value(b)
+    const pct = ratio(total, summaryTotal)
+    return {
+      bucket: b,
+      key: b.key ?? -1,
+      label: lbl,
+      title: lbl || b.key || undefined,
+      color: rowPalette[Math.min(groups.value.first + index, rowPalette.length - 1)],
+      events: number(b.event_count),
+      cells: metricKeys.map((m, i) => {
+        const raw = value(b, m)
+        return {
+          key: m,
+          ...tokenParts(raw),
+          tip: exactTip(raw),
+          note: note(b, m),
+          unitSlot: slots.value[i],
+        }
+      }),
+      shareScale: pct / 100,
+      shareLabel:
+        total == null || summaryTotal == null || summaryTotal === '0' ? '—' : pct.toFixed(1) + '%',
+    }
+  })
 })
 function drill(event: MouseEvent, bucket: Bucket) {
+  if (props.pending || props.refreshing || props.failed) return
   // 允许拖选数字后用系统菜单复制，松开鼠标时留在当前页。
   if (event.detail && window.getSelection()?.type === 'Range') return
   emit('drill', bucket)
@@ -229,7 +232,8 @@ let lastClock = ''
 let clockTimer: ReturnType<typeof setTimeout> | undefined
 let clockRunning = false
 const clockHour = ref('')
-const baselineCache = new Map<string, Summary | null>()
+let comparisonRequest: AbortController | undefined
+let visible = true
 const identityIds = new WeakMap<object, number>()
 let nextIdentityId = 1
 
@@ -268,7 +272,6 @@ function startClock() {
 clockHour.value = hourKey()
 
 type ComparisonContext = {
-  api: Backend
   filters: { agent: string; project: string; model: string }
   daily: Bucket[]
   coverage: string
@@ -277,13 +280,11 @@ type ComparisonContext = {
   key: string
 }
 function currentContext(): ComparisonContext | null {
-  const api = props.api
   const filters = props.filters
-  if (!api || !filters) return null
+  if (!filters) return null
   const daily = props.daily
   const coverage = props.coverage ?? props.summary.coverage ?? ''
   const queryKey = [
-    identityId(api),
     filters.agent,
     filters.project,
     filters.model,
@@ -293,7 +294,6 @@ function currentContext(): ComparisonContext | null {
   ].join('|')
   const rowsId = identityId(daily)
   return {
-    api,
     filters: { agent: filters.agent, project: filters.project, model: filters.model },
     daily,
     coverage,
@@ -314,26 +314,20 @@ async function baselineSummary(
   window: { from: string; to: string },
   groupBy: 'day' | 'hour',
 ): Promise<Summary | null> {
-  const offset = tzOffset()
-  const key = `${ctx.key}|${window.from}|${window.to}|${groupBy}|${offset}`
-  if (baselineCache.has(key)) return baselineCache.get(key) ?? null
+  const controller = comparisonRequest
+  if (!controller) return null
   try {
-    const summary = await ctx.api.call<Summary>('overview', {
-      filter: {
-        ...ctx.filters,
-        from: window.from,
-        to: window.to,
-        group_by: groupBy,
-        tz_offset_minutes: offset,
-        cursor: '',
-        limit: 50,
-      },
-    })
-    if (currentContext()?.key === ctx.key) baselineCache.set(key, summary)
-    return summary
+    return await props.readSummary({
+      ...ctx.filters,
+      from: window.from,
+      to: window.to,
+      group_by: groupBy,
+      tz_offset_minutes: tzOffset(),
+      cursor: '',
+      limit: 0,
+    }, controller.signal)
   } catch {
-    // 对比为展示增强，查询失败时静默隐藏，不阻塞主视图。
-    if (currentContext()?.key === ctx.key) baselineCache.set(key, null)
+    // 基线失败时隐藏对应的对比，不缓存失败结果。
     return null
   }
 }
@@ -368,6 +362,7 @@ async function refreshComparison() {
     return
   }
   const granularity = props.granularity
+  comparisonRequest = new AbortController()
   try {
     const requests =
       plan.kind === 'today'
@@ -388,6 +383,8 @@ async function refreshComparison() {
     })
   } catch {
     if (gen === comparisonGen) comparison.value = null
+  } finally {
+    if (gen === comparisonGen) comparisonRequest = undefined
   }
 }
 
@@ -402,9 +399,14 @@ function syncComparison() {
     comparisonGen++
     comparison.value = null
     comparisonDirty = true
-    if (contextChanged) baselineCache.clear()
   }
-  if (props.pending || props.refreshing || props.failed || !comparisonDirty) return
+  if (comparisonRequest && (contextChanged || hourChanged || props.refreshing || props.pending || !visible)) {
+    comparisonRequest.abort()
+    comparisonRequest = undefined
+    comparisonDirty = true
+    comparisonGen++
+  }
+  if (!visible || props.pending || props.refreshing || props.failed || !comparisonDirty) return
   // 在途主查询由 refreshing 挡住；命中缓存时允许复用同一批时间桶。
   void refreshComparison()
 }
@@ -431,13 +433,21 @@ onMounted(() => {
   }
   startClock()
 })
-onActivated(startClock)
-onDeactivated(stopClock)
+onActivated(() => {
+  visible = true
+  startClock()
+  syncComparison()
+})
+onDeactivated(() => {
+  visible = false
+  stopClock()
+  syncComparison()
+})
 onUnmounted(() => {
   stopClock()
   media?.removeEventListener('change', syncWide)
   comparisonGen++
-  baselineCache.clear()
+  comparisonRequest?.abort()
   clearTimeout(copyTimer)
 })
 </script>
@@ -570,7 +580,7 @@ onUnmounted(() => {
         <div v-else-if="pending && !groupRows.length" class="blank" role="status">正在读取分组…</div>
         <div v-else-if="!groupRows.length" class="blank">所选日期和筛选条件下没有事件</div>
         <div v-else class="breakdown" :class="{ stale: pending }">
-          <table aria-label="用量分布">
+          <table aria-label="用量分布" :aria-rowcount="groups.count + 1">
             <colgroup>
               <col />
               <col class="col-requests" />
@@ -582,7 +592,7 @@ onUnmounted(() => {
             </colgroup>
             <thead>
               <tr>
-                <th>{{ names[group] }}</th>
+                <th>{{ names[loadedGroup] }}</th>
                 <th>请求数</th>
                 <th>输入合计</th>
                 <th>输出</th>
@@ -591,16 +601,20 @@ onUnmounted(() => {
                 <th aria-label="查看明细"></th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref="groupBody" @keydown="groupKey">
+              <tr v-if="groups.before" aria-hidden="true" :style="{ height: groups.before + 'px' }"></tr>
               <tr
-                v-for="row in groupRows"
+                v-for="(row, i) in groupRows"
+                :data-row="groups.first + i"
+                :aria-rowindex="groups.first + i + 2"
                 :key="row.key"
-                v-memo="[row]"
+                v-memo="[row, pending || refreshing || failed]"
                 @click="drill($event, row.bucket)"
               >
                 <td>
                   <button
                     class="link"
+                    :disabled="pending || refreshing || failed"
                     :title="row.title"
                     :aria-label="'查看明细 · ' + row.label"
                   >
@@ -639,6 +653,7 @@ onUnmounted(() => {
                 </td>
                 <td class="chev"><ChevronRight /></td>
               </tr>
+              <tr v-if="groups.after" aria-hidden="true" :style="{ height: groups.after + 'px' }"></tr>
             </tbody>
           </table>
         </div>

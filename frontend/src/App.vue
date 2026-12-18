@@ -31,7 +31,6 @@ import {
   tzOffset,
   project,
   value,
-  QueryCache,
   shallowEqualRecord,
   type Backend,
   type Status,
@@ -39,6 +38,7 @@ import {
   type Page,
   type Bucket,
 } from './data'
+import { Queries, summaryFilter } from './queries'
 import { CHART_STYLES, normalizeChartStyle, type ChartStyle } from './chart'
 import { detailRetained } from './charts/chartUi'
 import { issueMessage } from './issues'
@@ -123,7 +123,7 @@ const status = shallowRef<Status>(),
   modelCatalog = shallowRef<Bucket[]>([]),
   projectPaths = shallowRef<Record<string, string>>({}),
   recent = shallowRef<Page>()
-const queryCache = new QueryCache(64)
+const queries = new Queries(props.api)
 const committed = ref('0')
 const loading = ref(true),
   refreshing = ref(false),
@@ -243,9 +243,7 @@ const errorText = (err: unknown) => {
   if (code) return issueMessage(code) || '操作未完成，请稍后重试。'
   return '无法连接本地服务'
 }
-let generation = 0,
-  groupGeneration = 0,
-  scanPending = false,
+let scanPending = false,
   timer = 0,
   msgTimer = 0,
   lastPollAt = Date.now()
@@ -264,7 +262,7 @@ function range(n: number) {
 function syncToday() {
   const nowDay = day()
   if (nowDay === today.value) return false
-  queryCache.invalidate()
+  queries.invalidate()
   today.value = nowDay
   if (span.value > 0 && end.value !== nowDay) {
     start.value = day(1 - span.value, nowDay)
@@ -416,7 +414,6 @@ function goForward() {
   applySnapshot(nextSnapshot)
 }
 
-const pageSwitch = ref(0)
 const navEl = ref<HTMLElement>()
 const navReady = ref(false)
 const navSlide = ref({ x: 0, y: 0, w: 0, h: 36, visible: false })
@@ -466,6 +463,7 @@ function drillOverview(dimension: FilterKey, key: string | null) {
 }
 
 function drill(b: Bucket) {
+  if (loadedGroup.value !== group.value || refreshing.value || queryError.value) return
   const dimension: FilterKey =
     group.value === 'agent' || group.value === 'project' ? group.value : 'model'
   drillOverview(dimension, b.key)
@@ -550,8 +548,11 @@ function clear(k: FilterKey) {
   if (drill[k]) drillFilters.value = { ...drill, [k]: '' }
 }
 
+const paletteOpen = ref(false)
 const palette = ref<{ open: () => void; close: () => void }>()
-function openPalette() {
+async function openPalette() {
+  paletteOpen.value = true
+  await nextTick()
   palette.value?.open()
 }
 
@@ -642,11 +643,12 @@ function projectPathTitle(key: string | null) {
   return (key && projectPaths.value[key]) || undefined
 }
 
-const paletteProjects = computed(() => [...projectNames.value.values()]
+const paletteProjects = () => [...projectNames.value.values()]
   .map(({ key, text, path }) => ({ key, short: text, title: path ?? undefined }))
-  .sort((a, b) => a.short.localeCompare(b.short) || a.key.localeCompare(b.key)))
+  .sort((a, b) => a.short.localeCompare(b.short) || a.key.localeCompare(b.key))
 
 const paletteCommands = computed<PaletteCommand[]>(() => {
+  if (!paletteOpen.value) return []
   const list: PaletteCommand[] = []
   const push = (command: PaletteCommand) => list.push(command)
   pages.forEach((name, i) =>
@@ -793,7 +795,7 @@ const paletteCommands = computed<PaletteCommand[]>(() => {
       active: filters.value.agent === agent.agent_id,
     })
   }
-  for (const item of paletteProjects.value) {
+  for (const item of paletteProjects()) {
     push({
       id: `filter:project:${item.key}`,
       action: 'filter-project',
@@ -899,22 +901,24 @@ function back() {
   void refresh()
 }
 
+let projectRequest: AbortController | undefined
 async function loadProjects() {
+  projectRequest?.abort()
+  const controller = new AbortController()
+  projectRequest = controller
   try {
-    const nextPaths = await props.api.call<Record<string, string>>('projects')
+    const nextPaths = await props.api.call<Record<string, string>>('projects', undefined, controller.signal)
+    if (controller.signal.aborted) return
     if (!shallowEqualRecord(projectPaths.value, nextPaths)) {
       projectPaths.value = nextPaths
     }
   } catch {
     // 目录映射为纯展示增强，失败时回退到摘要前缀，不阻断统计查询。
+    if (!controller.signal.aborted) projectPaths.value = {}
   }
 }
 
 type QueryFilter = ServiceRequest['filter']
-
-function queryKey(op: string, f: QueryFilter) {
-  return `${op}:${f.from}|${f.to}|${f.agent}|${f.model}|${f.project}|${f.group_by}|${f.cursor}|${f.limit}|${f.tz_offset_minutes}`
-}
 
 function updateChartMeta(next: { start: string; end: string; granularity: 'hour' | 'day'; today: boolean }) {
   const cur = chartMeta.value
@@ -935,222 +939,92 @@ function hasCurrentData() {
   return Boolean(status.value)
 }
 
-async function refreshGroup() {
-  if (page.value !== 0 || invalidRange.value) return
-  // 主查询在途时重新申请完整快照，避免分组抢先返回导致时间轴和摘要属于不同日期。
-  if (refreshing.value) return refresh(true)
-  const gGen = ++groupGeneration
-  const gen = generation
-  const f = {
-    ...filters.value,
-    from: start.value,
-    to: day(1, end.value),
-    group_by: group.value,
-    cursor: '',
-    limit: 50,
-    tz_offset_minutes: tzOffset(),
-  }
-  const key = queryKey('overview', f)
-  const cached = queryCache.get<Summary>(key)
-  if (cached) {
-    loadedGroup.value = f.group_by
-    summary.value = cached
-    if (f.group_by === 'model' && !f.model) {
-      modelCatalog.value = cached.groups
-    }
-    queryError.value = ''
-    return
-  }
-  const epoch = queryCache.epoch
-  try {
-    const a = await props.api.call<Summary>('overview', { filter: f })
-    queryCache.set(key, a, epoch)
-    if (gGen !== groupGeneration || gen !== generation) return
-    loadedGroup.value = f.group_by
-    summary.value = a
-    if (f.group_by === 'model' && !f.model) {
-      modelCatalog.value = a.groups
-    }
-    queryError.value = ''
-  } catch (err) {
-    if (gGen === groupGeneration && gen === generation) queryError.value = errorText(err)
-  }
-}
+const readSummary = (filter: QueryFilter, signal: AbortSignal) => queries.summary(filter, signal)
+let foreground: AbortController | undefined
+let statusDirty = true
 
 async function refresh(force = false) {
-  if (force) queryCache.invalidate()
-  const gen = ++generation
-  const gGen = ++groupGeneration
+  foreground?.abort()
+  const controller = new AbortController()
+  foreground = controller
+  const { signal } = controller
+  if (force) {
+    queries.invalidate()
+    statusDirty = true
+  }
   if (invalidRange.value) {
     loading.value = false
     refreshing.value = false
     return
   }
-  const epoch = queryCache.epoch
-  const needStatus = force || !status.value
-  const offset = tzOffset()
+  const target = page.value
+  const snap = {
+    start: start.value,
+    end: end.value,
+    granularity: chartGranularity.value,
+    today: span.value === 1,
+  }
   const f = {
     ...filters.value,
-    from: start.value,
-    to: hasDateFilters.value ? day(1, end.value) : '',
-    group_by: group.value,
-    cursor: cursor.value,
+    from: target === 2 ? historyStart.value : snap.start,
+    to: day(1, target === 2 ? historyEnd.value : snap.end),
+    group_by: target === 2 ? 'history' : group.value,
+    cursor: target === 3 ? cursor.value : '',
     limit: 50,
-    tz_offset_minutes: offset,
-  }
-
-  // 同代际缓存全部命中时同步落盘，切页与切回筛选项零 IPC、零闪烁。
-  if (!needStatus) {
-    if (page.value === 0) {
-      const reuseModel = f.group_by === 'model' && !f.model
-      const granularity = chartGranularity.value
-      const fDaily = { ...f, group_by: granularity }
-      const fModel = { ...f, model: '', group_by: 'model' }
-      const cA = queryCache.get<Summary>(queryKey('overview', f))
-      const cB = queryCache.get<Summary>(queryKey('overview', fDaily))
-      const cM = reuseModel ? cA : queryCache.get<Summary>(queryKey('overview', fModel))
-      if (cA && cB && cM) {
-        loadedGroup.value = f.group_by
-        summary.value = cA
-        daily.value = cB
-        updateChartMeta({ start: start.value, end: end.value, granularity, today: span.value === 1 })
-        modelCatalog.value = cM.groups
-        queryError.value = ''
-        loading.value = false
-        refreshing.value = false
-        return
-      }
-    } else if (page.value === 2) {
-      const hf = {
-        ...filters.value,
-        from: historyStart.value,
-        to: day(1, historyEnd.value),
-        cursor: '',
-        limit: 50,
-        tz_offset_minutes: offset,
-      }
-      const cD = queryCache.get<Summary>(queryKey('overview', { ...hf, group_by: 'day' }))
-      const cP = queryCache.get<Summary>(queryKey('overview', { ...hf, group_by: 'project' }))
-      const cM = queryCache.get<Summary>(queryKey('overview', { ...hf, group_by: 'model' }))
-      const cAllM = hf.model
-        ? queryCache.get<Summary>(queryKey('overview', { ...hf, model: '', group_by: 'model' }))
-        : cM
-      if (cD && cP && cM && cAllM) {
-        historyDaily.value = cD
-        historyProjects.value = cP
-        historyModels.value = cM
-        modelCatalog.value = cAllM.groups
-        queryError.value = ''
-        loading.value = false
-        refreshing.value = false
-        return
-      }
-    } else if (page.value === 3) {
-      const cP = queryCache.get<Page>(queryKey('recent', { ...f, group_by: '' }))
-      const cM = queryCache.get<Summary>(queryKey('overview', { ...f, model: '', group_by: 'model' }))
-      if (cP && cM) {
-        recent.value = cP
-        modelCatalog.value = cM.groups
-        queryError.value = ''
-        loading.value = false
-        refreshing.value = false
-        return
-      }
-    } else {
-      queryError.value = ''
-      loading.value = false
-      refreshing.value = false
-      return
-    }
+    tz_offset_minutes: tzOffset(),
   }
 
   refreshing.value = true
-  const cachedFetch = <T>(key: string, op: string, filter: QueryFilter) => {
-    const hit = queryCache.get<T>(key)
-    if (hit !== undefined) return Promise.resolve(hit)
-    return props.api.call<T>(op, { filter }).then((data) => {
-      queryCache.set(key, data, epoch)
-      return data
-    })
-  }
-  const statusPromise = needStatus
-    ? props.api.call<Status>('status')
-    : Promise.resolve(status.value!)
-
   try {
-    if (page.value === 0) {
-      const reuseModel = f.group_by === 'model' && !f.model
-      const granularity = chartGranularity.value
-      const snapStart = start.value
-      const snapEnd = end.value
-      const snapToday = span.value === 1
-      const fDaily = { ...f, group_by: granularity }
-      const fModel = { ...f, model: '', group_by: 'model' }
-      const [st, a, b, m] = await Promise.all([
-        statusPromise,
-        cachedFetch<Summary>(queryKey('overview', f), 'overview', f),
-        cachedFetch<Summary>(queryKey('overview', fDaily), 'overview', fDaily),
-        reuseModel
-          ? Promise.resolve(undefined)
-          : cachedFetch<Summary>(queryKey('overview', fModel), 'overview', fModel),
-      ])
-      if (gen !== generation || gGen !== groupGeneration) return
-      status.value = st
-      loadedGroup.value = f.group_by
-      summary.value = a
-      daily.value = b
-      updateChartMeta({ start: snapStart, end: snapEnd, granularity, today: snapToday })
-      modelCatalog.value = (reuseModel ? a : m!).groups
-    } else if (page.value === 2) {
-      const hf = {
-        ...filters.value,
-        from: historyStart.value,
-        to: day(1, historyEnd.value),
-        cursor: '',
-        limit: 50,
-        tz_offset_minutes: offset,
+    const st = statusDirty ? props.api.call<Status>('status', undefined, signal) : status.value!
+    if (target === 0 || target === 2) {
+      const result = queries.dashboard(f, target === 2 ? 'day' : snap.granularity, signal)
+      // 全部命中时在同一轮渲染中更新页面和快照，避免短暂展示过期内容。
+      const [nextStatus, data] = st instanceof Promise || result instanceof Promise
+        ? await Promise.all([st, result]) : [st, result]
+      if (signal.aborted) return
+      status.value = nextStatus
+      if (target === 0) {
+        loadedGroup.value = f.group_by
+        summary.value = data[f.group_by]
+        daily.value = data[snap.granularity]
+        updateChartMeta(snap)
+      } else {
+        historyDaily.value = data.day
+        historyProjects.value = data.project
+        historyModels.value = data.model
       }
-      const fDay = { ...hf, group_by: 'day' }
-      const fProj = { ...hf, group_by: 'project' }
-      const fMod = { ...hf, group_by: 'model' }
-      const fAllMod = { ...hf, model: '', group_by: 'model' }
-      const [st, hd, hp, hm, allModels] = await Promise.all([
-        statusPromise,
-        cachedFetch<Summary>(queryKey('overview', fDay), 'overview', fDay),
-        cachedFetch<Summary>(queryKey('overview', fProj), 'overview', fProj),
-        cachedFetch<Summary>(queryKey('overview', fMod), 'overview', fMod),
-        hf.model
-          ? cachedFetch<Summary>(queryKey('overview', fAllMod), 'overview', fAllMod)
-          : Promise.resolve(undefined),
-      ])
-      if (gen !== generation) return
-      status.value = st
-      historyDaily.value = hd
-      historyProjects.value = hp
-      historyModels.value = hm
-      modelCatalog.value = (hf.model ? allModels! : hm).groups
-    } else if (page.value === 3) {
-      const fRecent = { ...f, group_by: '' }
-      const fModel = { ...f, model: '', group_by: 'model' }
-      const [st, p, m] = await Promise.all([
-        statusPromise,
-        cachedFetch<Page>(queryKey('recent', fRecent), 'recent', fRecent),
-        cachedFetch<Summary>(queryKey('overview', fModel), 'overview', fModel),
-      ])
-      if (gen !== generation) return
-      status.value = st
-      recent.value = p
-      modelCatalog.value = m.groups
+      modelCatalog.value = (data.catalog ?? data.model).groups
+    } else if (target === 3) {
+      const rows = queries.recent(f, signal)
+      // 筛选目录只影响工具栏，不阻塞明细和翻页。
+      const catalog = queries.summary(summaryFilter(f, 'catalog'), signal)
+      if (catalog instanceof Promise) {
+        modelCatalog.value = []
+        void catalog.then(data => {
+          if (!signal.aborted) modelCatalog.value = data.groups
+        }).catch(() => {
+          if (!signal.aborted) modelCatalog.value = []
+        })
+      } else {
+        modelCatalog.value = catalog.groups
+      }
+      const [nextStatus, data] = st instanceof Promise || rows instanceof Promise
+        ? await Promise.all([st, rows]) : [st, rows]
+      if (signal.aborted) return
+      status.value = nextStatus
+      recent.value = data
     } else {
-      const st = await statusPromise
-      if (gen !== generation) return
-      status.value = st
+      const nextStatus = st instanceof Promise ? await st : st
+      if (signal.aborted) return
+      status.value = nextStatus
     }
+    statusDirty = false
     queryError.value = ''
   } catch (err) {
-    if (gen === generation) queryError.value = errorText(err)
+    if (!signal.aborted) queryError.value = errorText(err)
   } finally {
-    if (gen === generation) {
+    if (!signal.aborted) {
       loading.value = false
       refreshing.value = false
     }
@@ -1184,12 +1058,15 @@ async function scan(id = '', replay = false, auto = false) {
   if (!auto) warning.value = ''
   let inserted = 0n
   let scanFailed = false
-  const prevCoverage = status.value?.coverage
+  let externalChange = false
+  let bindings = false
   try {
-    const r = await props.api.call<{ results: { inserted: string }[] }>('rescan', {
+    const r = await props.api.call<{ results: { inserted: string; bindings?: string }[]; external_change?: boolean }>('rescan', {
       agent_id: id,
       replay,
     })
+    externalChange = !!r.external_change
+    bindings = r.results.some(x => BigInt(x.bindings ?? 0) > 0n)
     inserted = r.results.reduce((n, x) => n + BigInt(x.inserted), 0n)
     if (!auto) flash('扫描完成，新增 ' + inserted + ' 条事件')
   } catch (e) {
@@ -1206,13 +1083,16 @@ async function scan(id = '', replay = false, auto = false) {
     showScan.value = false
     scanning.value = false
     lastPollAt = Date.now()
-    if (auto && inserted === 0n && !scanFailed && hasCurrentData()) {
+    if (auto && !externalChange && !bindings && inserted === 0n && !scanFailed && hasCurrentData()) {
       // 后台空扫无新增时只轻量同步状态，不重复重绘图表和遍历项目目录。
       try {
+        const before = status.value
         const st = await props.api.call<Status>('status')
-        const changedCoverage = prevCoverage !== st.coverage
-        status.value = st
-        if (changedCoverage) await refresh(true)
+        if (before === status.value) {
+          status.value = st
+          if (before?.digest !== st.digest) await Promise.all([refresh(true), loadProjects()])
+          else if (before?.coverage !== st.coverage || before?.cleanup?.at_ms !== st.cleanup?.at_ms) await refresh(true)
+        }
       } catch {
         // 下次周期再同步，不打断当前查看。
       }
@@ -1336,11 +1216,10 @@ function shortcut(event: KeyboardEvent) {
 }
 
 watch(group, () => {
-  if (applyingSnapshot) return
-  void refreshGroup()
+  if (applyingSnapshot || page.value !== 0) return
+  void refresh()
 })
 watch(page, async () => {
-  pageSwitch.value++
   await nextTick()
   updateNavSlide()
 })
@@ -1348,7 +1227,7 @@ watch(collapsed, async () => {
   await nextTick()
   updateNavSlide()
 })
-watch([page, start, end, span, historySpan, filters], (next, prev) => {
+watch([page, start, end, span, historySpan, filters, historyEnd], (next, prev) => {
   if (applyingSnapshot) return
   if (
     next[0] !== prev[0] ||
@@ -1378,11 +1257,15 @@ onMounted(async () => {
     navObserver = new ResizeObserver(() => updateNavSlide())
     navObserver.observe(navEl.value)
   }
-  await Promise.all([refresh(), loadProjects()])
+  void loadProjects()
+  await refresh()
   if (enabled.value) void scan('', false, true)
   schedule()
 })
 onUnmounted(() => {
+  foreground?.abort()
+  projectRequest?.abort()
+  queries.invalidate()
   clearTimeout(timer)
   clearTimeout(msgTimer)
   window.removeEventListener('keydown', shortcut)
@@ -1582,11 +1465,7 @@ onUnmounted(() => {
       <section
         ref="content"
         class="content"
-        :class="{
-          history: page === 3,
-          'page-in-a': pageSwitch > 0 && pageSwitch % 2 === 1,
-          'page-in-b': pageSwitch > 0 && pageSwitch % 2 === 0,
-        }"
+        :class="{ history: page === 3 }"
         :aria-label="pages[page]"
         :aria-busy="loading || refreshing"
         @contextmenu="selectCell"
@@ -1626,7 +1505,8 @@ onUnmounted(() => {
             :pending="loadedGroup !== group"
             :refreshing="refreshing || invalidRange"
             :failed="!!queryError"
-            :api="api"
+            :read-summary="readSummary"
+            :loaded-group="loadedGroup"
             :filters="filters"
             :coverage="[summary.coverage, daily.coverage, status?.coverage].includes('partial') ? 'partial' : status?.coverage"
             @drill="drill"
@@ -1690,6 +1570,6 @@ onUnmounted(() => {
         </template>
       </section>
     </main>
-    <CommandPalette ref="palette" :commands="paletteCommands" @select="executePaletteCommand" />
+    <CommandPalette ref="palette" :commands="paletteCommands" @closed="paletteOpen = false" @select="executePaletteCommand" />
   </div>
 </template>

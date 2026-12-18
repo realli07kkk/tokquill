@@ -28,6 +28,8 @@ var (
 	codexZstName = regexp.MustCompile(`^rollout-.+\.jsonl\.zst$`)
 )
 
+const maxProjectFiles = 32768
+
 type projCacheKey struct {
 	agentID  string
 	rootPath string
@@ -50,7 +52,10 @@ type projectDirectory struct {
 
 type projectDirectories map[string]projectDirectory
 
+// 最常见的单项目会话直接存储键和值，多个项目才保留映射。
 type projCacheEntry struct {
+	key   string
+	one   projectDirectory
 	stamp projectStamp
 	pairs projectDirectories
 }
@@ -81,6 +86,7 @@ func projectFileStamp(agentID string, f ingest.File) projectStamp {
 func (s *Service) cachedProjectScan(ctx context.Context, agentID string, root core.Root, f ingest.File, out projectDirectories, seen map[projCacheKey]bool, extract func(projectDirectories)) {
 	key := projCacheKey{agentID: agentID, rootPath: root.Path, relPath: f.Path}
 	var entry projCacheEntry
+	hit := false
 	if s.rt != nil {
 		seen[key] = true
 		entry.stamp = projectFileStamp(agentID, f)
@@ -88,20 +94,31 @@ func (s *Service) cachedProjectScan(ctx context.Context, agentID string, root co
 		cached, ok := s.rt.projEntries[key]
 		s.rt.projMu.Unlock()
 		if ok && cached.stamp == entry.stamp {
-			entry = cached
+			entry, hit = cached, true
 		}
 	}
-	if entry.pairs == nil {
+	if !hit {
 		entry.pairs = make(projectDirectories)
 		extract(entry.pairs)
 		if ctx.Err() != nil {
 			return
 		}
+		if len(entry.pairs) <= 1 {
+			for k, v := range entry.pairs {
+				entry.key, entry.one = k, v
+			}
+			entry.pairs = nil
+		}
 		if s.rt != nil {
 			s.rt.projMu.Lock()
-			s.rt.projEntries[key] = entry
+			if _, exists := s.rt.projEntries[key]; exists || len(s.rt.projEntries) < maxProjectFiles {
+				s.rt.projEntries[key] = entry
+			}
 			s.rt.projMu.Unlock()
 		}
+	}
+	if entry.key != "" {
+		out.merge(entry.key, entry.one)
 	}
 	for k, v := range entry.pairs {
 		out.merge(k, v)

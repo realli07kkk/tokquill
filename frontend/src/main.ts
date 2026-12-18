@@ -8,9 +8,9 @@ import type { Backend } from './data'
 let seq = 0
 const api: Backend = {
   pick: PickDirectory,
-  async call(op, opts) {
+  async call(op, opts, signal) {
     const id = String(++seq)
-    const raw = await Request(id, {
+    const pending = Request(id, {
       operation: op,
       agent_id: '',
       root_id: '',
@@ -33,6 +33,7 @@ const api: Backend = {
       },
       ...opts,
     })
+    const raw = await (signal ? pending.cancelOn(signal) : pending)
     const reply = JSON.parse(raw)
     if (reply.request_id !== id || reply.operation !== op || reply.workspace_generation !== '1')
       throw new Error()

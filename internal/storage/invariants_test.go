@@ -59,6 +59,9 @@ func TestOverflow(t *testing.T) {
 	if _, e := d.Overview(t.Context(), Filter{From: Date(0), To: Date(1)}); e != core.Overflow {
 		t.Fatal(e)
 	}
+	if _, e := d.Dashboard(t.Context(), Filter{From: Date(0), To: Date(1), Group: "history"}); e != core.Overflow {
+		t.Fatal("dashboard overflow", e)
+	}
 	if _, e := d.Archive(t.Context(), 30*core.Day); e != core.Overflow {
 		t.Fatal(e)
 	}

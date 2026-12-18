@@ -23,8 +23,10 @@ type Result struct {
 	storage.Counts
 }
 type Report struct {
-	Results []Result        `json:"results"`
-	Cleanup storage.Cleanup `json:"cleanup"`
+	// 仅通知桌面失效旧快照，不改变 CLI 响应。
+	ExternalChange bool            `json:"-"`
+	Results        []Result        `json:"results"`
+	Cleanup        storage.Cleanup `json:"cleanup"`
 }
 
 func Code(e error) core.Code {
@@ -76,7 +78,7 @@ func currentDBStamp(work string) dbFileStamp {
 	s.valid = true
 	s.dbSize = st.Size()
 	s.dbModNs = st.ModTime().UnixNano()
-	if wst, err := os.Lstat(filepath.Join(work, "usage.db-wal")); err == nil {
+	if wst, err := os.Lstat(filepath.Join(work, "usage.db-wal")); err == nil && wst.Size() > 0 {
 		s.hasWAL = true
 		s.walSize = wst.Size()
 		s.walModNs = wst.ModTime().UnixNano()
@@ -85,7 +87,7 @@ func currentDBStamp(work string) dbFileStamp {
 }
 
 func (s *Service) scanStatCache(id, rootID string, replay bool, prevIssue string) *ingest.StatCache {
-	if s.rt == nil {
+	if s.rt == nil || s.Registry.Get(id).Adapter == nil {
 		return nil
 	}
 	key := [2]string{id, rootID}
@@ -155,11 +157,13 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		return nil, e
 	}
 	defer l.Close()
+	rep := Report{Results: []Result{}}
 	if s.rt != nil {
 		// 外部进程（例如独立 CLI）改动过数据库时，主动失效内存中的文件状态缓存。
 		cur := currentDBStamp(s.Config.Work)
 		s.rt.scanMu.Lock()
 		if !s.rt.scanDBStamp.valid || cur != s.rt.scanDBStamp {
+			rep.ExternalChange = s.rt.scanDBStamp.valid || cur.valid
 			clear(s.rt.scanCaches)
 		}
 		s.rt.scanMu.Unlock()
@@ -185,15 +189,26 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		root core.Root
 	}
 	var tasks []target
+	activeRoots := make(map[[2]string]bool)
 	for id, cfg := range c.Agents {
-		if !cfg.Enabled || r.ID != "" && id != r.ID {
+		if !cfg.Enabled {
 			continue
 		}
 		for _, root := range cfg.Roots {
-			if r.Root == "" || root.ID == r.Root {
+			activeRoots[[2]string{id, root.ID}] = true
+			if (r.ID == "" || id == r.ID) && (r.Root == "" || root.ID == r.Root) {
 				tasks = append(tasks, target{id, root})
 			}
 		}
+	}
+	if s.rt != nil {
+		s.rt.scanMu.Lock()
+		for k := range s.rt.scanCaches {
+			if !activeRoots[k] {
+				delete(s.rt.scanCaches, k)
+			}
+		}
+		s.rt.scanMu.Unlock()
 	}
 	if len(tasks) == 0 && r.ID != "" {
 		return nil, core.Invalid
@@ -207,9 +222,7 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 	if e = d.Interrupt(ctx); e != nil {
 		return nil, e
 	}
-	rep := Report{Results: []Result{}}
 	var outcome error
-	var totalInserted int64
 	onInsert := onInsertFrom(ctx, s.OnInsert)
 	for _, job := range tasks {
 		if ctx.Err() != nil {
@@ -225,6 +238,7 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 			a, err = s.scanAdapter(id, t)
 		}
 		var session *storage.Session
+		var cache *ingest.StatCache
 		if err == nil {
 			session, err = d.Start(ctx, a.Descriptor(), root.ID, r.Replay, guard)
 		}
@@ -235,10 +249,11 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 		}
 		if err == nil {
 			session.OnInsert = onInsert
-			scanCtx := ingest.WithStatCache(ctx, s.scanStatCache(id, root.ID, r.Replay, session.Issue))
+			cache = s.scanStatCache(id, root.ID, r.Replay, session.Issue)
+			scanCtx := ingest.WithStatCache(ctx, cache)
 			err = execute(scanCtx, a, root, session)
 			res.Counts = session.Counts
-			totalInserted += session.Inserted
+
 			if err == nil && res.Issue != "" {
 				res.Result = "partial"
 				outcome = core.Partial
@@ -258,8 +273,12 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 				outcome = err
 			}
 		}
-		if session != nil && err == nil && res.Result == "success" {
-			_ = session.PruneStaleCheckpoints(ctx)
+		complete := session != nil && err == nil && res.Result == "success" && ctx.Err() == nil
+		if !cache.FinishScan(complete, session.SeenSources()) && complete {
+			if err := session.PruneStaleCheckpoints(ctx); err != nil {
+				// 清理失败必须允许下一轮重试。
+				cache.FinishScan(false, 0)
+			}
 		}
 		res.MS = time.Since(start).Milliseconds()
 		rep.Results = append(rep.Results, res)
@@ -277,11 +296,6 @@ func (s *Service) scan(ctx context.Context, r Request) (data any, retErr error) 
 	rep.Cleanup, e = d.ArchiveIfNeeded(ctx, s.Now().UnixMilli())
 	if e != nil {
 		return rep, e
-	}
-	if totalInserted > 0 {
-		if wst, err := os.Stat(filepath.Join(s.Config.Work, "usage.db-wal")); err == nil && wst.Size() > 16<<20 {
-			d.Checkpoint(ctx)
-		}
 	}
 	stage = "scan"
 	return rep, outcome

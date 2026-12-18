@@ -28,7 +28,7 @@ const previewBridge: PreviewBridge = {
     releaseDailyHold?.()
   },
 }
-if (holdDaily) {
+if (holdDaily || options.has('stress')) {
   ;(window as unknown as { __previewBridge?: PreviewBridge }).__previewBridge = previewBridge
 }
 const agents = ['Codex', 'Claude Code'].map((name, i) => ({
@@ -136,6 +136,18 @@ const api = {
           database_bytes: '234567',
           wal_bytes: '1000',
         }
+      case 'dashboard': {
+        const f = r.filter
+        const history = f.group_by === 'history'
+        const axis = !history && day(1, f.from) === f.to ? 'hour' : 'day'
+        const names = new Set([axis, 'model', history ? 'project' : f.group_by])
+        if (f.model) names.add('catalog')
+        const entries = await Promise.all([...names].map(async name => {
+          const filter = name === 'catalog' ? { ...f, group_by: 'model', model: '' } : { ...f, group_by: name }
+          return [name, await api.call('overview', { filter })]
+        }))
+        return Object.fromEntries(entries)
+      }
       case 'overview': {
         if (queryFailure) {
           queryFailure = false
@@ -197,6 +209,16 @@ const api = {
                   ),
                 ),
         }
+        if (options.has('stress')) {
+          if (g === 'project') {
+            if (!previewBridge.released) await dailyHold
+            summary.groups = Array.from({ length: 500 }, (_, i) => row('project-' + i, 500 - i))
+          }
+          if (g === 'day') {
+            summary.groups = Array.from({ length: 1095 }, (_, i) => row(day(-i), i + 1))
+              .filter(b => b.key >= r.filter.from && b.key < r.filter.to)
+          }
+        }
         if (held) previewBridge.dailyServed = true
         return summary
       }
@@ -229,6 +251,9 @@ const api = {
           config: structuredClone(config),
         }
       case 'projects':
+        if (options.has('stress')) {
+          return Object.fromEntries(Array.from({ length: 500 }, (_, i) => ['project-' + i, '/sample/project-' + i]))
+        }
         return {
           abcde0: '/Users/Example/workspace/tokquill',
           abcde1: '/Users/Example/workspace/demo-app',

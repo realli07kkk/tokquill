@@ -55,7 +55,7 @@ export type Page = {
 }
 export interface Backend {
   pick(): Promise<string>
-  call<T>(op: string, opts?: Partial<Request>): Promise<T>
+  call<T>(op: string, opts?: Partial<Request>, signal?: AbortSignal): Promise<T>
 }
 function pad2(n: number) {
   return n < 10 ? '0' + n : String(n)
@@ -475,12 +475,15 @@ export function heatmapGrid(rows: Bucket[], start: string, end: string): Heatmap
 
 // 轻量 LRU 查询缓存，按数据代际（epoch）自动失效，消除切页与切回筛选项时的重复 IPC 与重绘。
 export class QueryCache {
-  private entries = new Map<string, unknown>()
+  private entries = new Map<string, { data: unknown; rows: number }>()
   private epochValue = 0
+  private rows = 0
   private readonly maxSize: number
+  private readonly maxRows: number
 
-  constructor(maxSize = 64) {
-    this.maxSize = maxSize
+  constructor(maxSize = 64, maxRows = 8192) {
+    this.maxSize = Math.max(1, maxSize)
+    this.maxRows = maxRows
   }
 
   get epoch() {
@@ -488,26 +491,35 @@ export class QueryCache {
   }
 
   get<T>(key: string): T | undefined {
-    if (!this.entries.has(key)) return undefined
-    const val = this.entries.get(key) as T
+    const entry = this.entries.get(key)
+    if (!entry) return undefined
     this.entries.delete(key)
-    this.entries.set(key, val)
-    return val
+    this.entries.set(key, entry)
+    return entry.data as T
   }
 
-  set<T>(key: string, value: T, expectedEpoch = this.epochValue) {
+  private remove(key: string) {
+    this.rows -= this.entries.get(key)?.rows ?? 0
+    this.entries.delete(key)
+  }
+
+  set<T>(key: string, data: T, expectedEpoch = this.epochValue, rows = 1) {
     if (expectedEpoch !== this.epochValue) return
-    if (this.entries.has(key)) this.entries.delete(key)
-    else if (this.entries.size >= this.maxSize) {
+    this.remove(key)
+    if (rows > this.maxRows) return
+    while (this.entries.size >= this.maxSize || this.rows + rows > this.maxRows) {
       const oldest = this.entries.keys().next().value
-      if (oldest !== undefined) this.entries.delete(oldest)
+      if (oldest === undefined) break
+      this.remove(oldest)
     }
-    this.entries.set(key, value)
+    this.entries.set(key, { data, rows })
+    this.rows += rows
   }
 
   invalidate() {
     this.epochValue++
     this.entries.clear()
+    this.rows = 0
   }
 }
 

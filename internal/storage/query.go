@@ -77,6 +77,29 @@ func (c counts) bucket(key string) Bucket {
 	return b
 }
 
+// detailRange 在同一快照中通过索引探测两端，全部命中才省去时间索引的逐条回表。
+// 窄窗口和指定 Agent 的查询仍通过索引定位。探测和读取之间不能切换快照。
+func detailRange(ctx context.Context, tx *sql.Tx, f Filter, lo, hi int64) (string, []any, error) {
+	clause, params := f.where()
+	offset := int64(f.TZOffset) * 60000
+	from, to := lo*core.Day-offset, hi*core.Day-offset
+	if f.Agent == "" {
+		var all bool
+		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM usage_events WHERE at_ms<?)
+          AND NOT EXISTS(SELECT 1 FROM usage_events WHERE at_ms>=?)`, from, to).Scan(&all)
+		if err != nil {
+			return "", nil, err
+		}
+		if all {
+			return " WHERE 1=1" + clause, params, nil
+		}
+	}
+	if f.TZOffset == 0 && f.Group != "hour" && f.Agent == "" {
+		return " WHERE day>=? AND day<?" + clause, append([]any{lo, hi}, params...), nil
+	}
+	return " WHERE at_ms>=? AND at_ms<?" + clause, append([]any{from, to}, params...), nil
+}
+
 // 每一侧先按同一维度聚合，避免日桶与明细互相放大。
 func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 	var total counts
@@ -107,11 +130,17 @@ func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 	histArgs := append([]any{lo, hi}, params...)
 	detailKey := key
 	var detailArgs []any
-	var detailWhere string
-	if f.TZOffset == 0 && f.Group != "hour" {
-		detailWhere = histWhere
-		detailArgs = histArgs
-	} else {
+	tx, e := d.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if e != nil {
+		return out, classify(e)
+	}
+	defer tx.Rollback()
+	detailWhere, whereArgs, e := detailRange(ctx, tx, f, lo, hi)
+	if e != nil {
+		return out, classify(e)
+	}
+	detailWhere += " GROUP BY 1 "
+	if f.TZOffset != 0 || f.Group == "hour" {
 		// 存储保持 UTC；近期明细有精确毫秒，按请求时区偏移对齐本地日界/小时界，已归档日桶继续按日汇总合并（按小时分组时归档行记为空键）。
 		offsetMs := int64(f.TZOffset) * 60_000
 		switch f.Group {
@@ -122,12 +151,10 @@ func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 			detailKey = "strftime('%Y-%m-%d %H',(CASE WHEN at_ms+?>=0 THEN (at_ms+?)/3600000 ELSE (at_ms+?-3599999)/3600000 END)*3600,'unixepoch')"
 			detailArgs = append(detailArgs, offsetMs, offsetMs, offsetMs)
 		}
-		detailWhere = " WHERE at_ms>=? AND at_ms<?" + clause + " GROUP BY 1 "
-		detailArgs = append(detailArgs, lo*core.Day-offsetMs, hi*core.Day-offsetMs)
-		detailArgs = append(detailArgs, params...)
 	}
+	detailArgs = append(detailArgs, whereArgs...)
 	q := "WITH buckets AS (SELECT " + key + " AS k," + history + " FROM " + table + histWhere + " UNION ALL SELECT " + detailKey + "," + detail + " FROM usage_events" + detailWhere + ") SELECT k," + outer + " FROM buckets GROUP BY k ORDER BY k"
-	rows, e := d.read.QueryContext(ctx, q, append(histArgs, detailArgs...)...)
+	rows, e := tx.QueryContext(ctx, q, append(histArgs, detailArgs...)...)
 	if e != nil {
 		return out, classify(e)
 	}
@@ -152,8 +179,11 @@ func (d *DB) Overview(ctx context.Context, f Filter) (Overview, error) {
 			out.Groups = append(out.Groups, c.bucket(k))
 		}
 	}
+	if e = rows.Err(); e != nil {
+		return out, classify(e)
+	}
 	out.Bucket = total.bucket("")
-	return out, classify(rows.Err())
+	return out, classify(tx.Commit())
 }
 
 type Row struct {
@@ -318,7 +348,8 @@ func (d *DB) State(ctx context.Context) (State, error) {
 	if cached {
 		st.Tombstones = tombstones
 	} else {
-		if e = t.QueryRowContext(ctx, "SELECT count(*) FROM purged_usage_events").Scan(&st.Tombstones); e != nil {
+		// 归档事务按事件同时增加日桶与永久墓碑，避免冷启动扫描全部身份与事实指纹。
+		if e = t.QueryRowContext(ctx, "SELECT coalesce(sum(event_count),0) FROM daily_usage").Scan(&st.Tombstones); e != nil {
 			return st, classify(e)
 		}
 		d.mu.Lock()

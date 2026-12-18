@@ -20,6 +20,7 @@ import {
   isActiveDay,
   rankProjects,
 } from './historyInsights'
+import { useWindowedRows } from './windowed'
 import Segments from './Segments.vue'
 import HistoryHeatmap from './HistoryHeatmap.vue'
 
@@ -147,9 +148,16 @@ const modelView = computed(() => {
   }
 })
 
-const projectRows = computed(() => {
+const dayLimit = 90
+const projectLimit = 8
+const showAllDays = ref(false)
+const showAllProjects = ref(false)
+const projectRows = computed(() => rankProjects(props.projects, props.projectPaths))
+const projectList = computed(() => showAllProjects.value ? projectRows.value : projectRows.value.slice(0, projectLimit))
+const { target: projectBody, view: projectsView, keydown: projectKey } = useWindowedRows(projectList, 64)
+const visibleProjects = computed(() => {
   const summaryTotal = value(props.summary)
-  return rankProjects(props.projects, props.projectPaths).map((row) => {
+  return projectsView.value.rows.map((row) => {
     const total = row.total == null ? null : row.total.toString()
     const pct = ratio(total, summaryTotal)
     return {
@@ -171,9 +179,11 @@ const projectRows = computed(() => {
   })
 })
 
+const modelList = computed(() => [...props.models].sort(compareBucketTotal))
+const { target: modelBody, view: modelsView, keydown: modelKey } = useWindowedRows(modelList, 36)
 const modelRows = computed(() => {
   const summaryTotal = value(props.summary)
-  return [...props.models].sort(compareBucketTotal).map((b) => {
+  return modelsView.value.rows.map((b) => {
     const total = value(b)
     const pct = ratio(total, summaryTotal)
     return {
@@ -199,10 +209,7 @@ const modelRows = computed(() => {
 const peakTotal = computed(() => value(records.value.maxDay ?? undefined))
 
 const dayRows = computed(() => {
-  const peak = peakTotal.value
-  const selected = selectedDate.value
-  const list = props.days.filter((b) => b.key != null)
-  return [...list]
+  return props.days.filter((b) => b.key != null)
     .sort((a, b) => {
       if (dayOrder.value === 'total') {
         const av = value(a)
@@ -216,29 +223,29 @@ const dayRows = computed(() => {
       }
       return (b.key ?? '').localeCompare(a.key ?? '')
     })
-    .map((b) => {
-      const total = value(b)
-      const pct = ratio(total, peak)
-      return {
-        key: b.key!,
-        events: number(b.event_count),
-        cells: metricKeys.map((m) => ({
-          key: m,
-          text: tokensCompact(value(b, m)),
-          tip: exactTip(value(b, m)),
-          note: note(b, m),
-        })),
-        shareScale: Math.max(0, Math.min(1, pct / 100)),
-        shareLabel: total == null || peak == null || peak === '0' ? '—' : pct.toFixed(0) + '%',
-        selected: b.key === selected,
-      }
-    })
+})
+const dayList = computed(() => showAllDays.value ? dayRows.value : dayRows.value.slice(0, dayLimit))
+const { target: dayBody, view: daysView, keydown: dayKey, focus: focusDay } = useWindowedRows(dayList, 36)
+const visibleDays = computed(() => {
+  const peak = peakTotal.value
+  return daysView.value.rows.map((b) => {
+    const total = value(b)
+    const pct = ratio(total, peak)
+    return {
+      key: b.key!,
+      events: number(b.event_count),
+      cells: metricKeys.map((m) => ({
+        key: m,
+        text: tokensCompact(value(b, m)),
+        tip: exactTip(value(b, m)),
+        note: note(b, m),
+      })),
+      shareScale: Math.max(0, Math.min(1, pct / 100)),
+      shareLabel: total == null || peak == null || peak === '0' ? '—' : pct.toFixed(0) + '%',
+    }
+  })
 })
 
-const dayLimit = 90
-const projectLimit = 8
-const showAllDays = ref(false)
-const showAllProjects = ref(false)
 watch(
   () => [props.start, props.end, dayOrder.value],
   () => {
@@ -253,21 +260,10 @@ watch(
     if (date && !days.some((b) => b.key === date && isActiveDay(b))) selectedDate.value = null
   },
 )
-const visibleDays = computed(() =>
-  showAllDays.value || dayRows.value.length <= dayLimit
-    ? dayRows.value
-    : dayRows.value.slice(0, dayLimit),
-)
-const visibleProjects = computed(() =>
-  showAllProjects.value || projectRows.value.length <= projectLimit
-    ? projectRows.value
-    : projectRows.value.slice(0, projectLimit),
-)
-watch([selectedDate, dayOrder, () => props.days], () => {
-  const date = selectedDate.value
-  if (!date || showAllDays.value) return
-  const index = dayRows.value.findIndex((row) => row.key === date)
-  if (index >= dayLimit) showAllDays.value = true
+const dateIndex = computed(() => new Map(dayRows.value.map((row, i) => [row.key, i])))
+const selectedIndex = computed(() => selectedDate.value ? dateIndex.value.get(selectedDate.value) ?? -1 : -1)
+watch([selectedIndex, dayOrder, () => props.days], () => {
+  if (selectedIndex.value >= dayLimit) showAllDays.value = true
 })
 
 function selectDate(date: string | null) {
@@ -361,8 +357,15 @@ function openDay(date: string) {
         </div>
       </div>
       <div v-if="!projectRows.length" class="blank">所选范围内没有项目记录</div>
-      <ol v-else class="rank-list">
-        <li v-for="(row, index) in visibleProjects" :key="row.id" v-memo="[row]">
+      <ol
+        v-else ref="projectBody" class="rank-list" @keydown="projectKey"
+        :style="{ paddingTop: projectsView.before + 'px', paddingBottom: projectsView.after + 'px' }"
+      >
+        <li
+          v-for="(row, index) in visibleProjects" :key="row.id" v-memo="[row]"
+          :data-row="projectsView.first + index"
+          :aria-posinset="projectsView.first + index + 1" :aria-setsize="projectsView.count"
+        >
           <button
             type="button"
             class="rank-row"
@@ -370,7 +373,7 @@ function openDay(date: string) {
             :data-project-key="row.id"
             @click="emit('drillProject', row.key)"
           >
-            <span class="rank-no">{{ index + 1 }}</span>
+            <span class="rank-no">{{ projectsView.first + index + 1 }}</span>
             <span class="rank-main">
               <span class="rank-label" :title="row.title">
                 <template v-for="(part, pi) in row.parts" :key="pi">{{ part }}<wbr /></template>
@@ -401,12 +404,12 @@ function openDay(date: string) {
         <div class="section-title">
           <h2>模型统计</h2>
           <span class="pill">按总 Token 降序</span>
-          <span class="pill">{{ modelRows.length }} 个模型</span>
+          <span class="pill">{{ modelsView.count }} 个模型</span>
         </div>
       </div>
       <div v-if="!modelRows.length" class="blank">所选范围内没有模型记录</div>
       <div v-else class="table-scroll">
-        <table aria-label="按模型统计">
+        <table aria-label="按模型统计" :aria-rowcount="modelsView.count + 1">
           <thead>
             <tr>
               <th>模型</th>
@@ -418,9 +421,12 @@ function openDay(date: string) {
               <th aria-label="按模型筛选"></th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref="modelBody" @keydown="modelKey">
+            <tr v-if="modelsView.before" aria-hidden="true" :style="{ height: modelsView.before + 'px' }"></tr>
             <tr
-              v-for="row in modelRows"
+              v-for="(row, i) in modelRows"
+              :data-row="modelsView.first + i"
+              :aria-rowindex="modelsView.first + i + 2"
               :key="row.id"
               v-memo="[row]"
               @click="emit('drillModel', row.bucket.key)"
@@ -454,6 +460,7 @@ function openDay(date: string) {
               </td>
               <td><ChevronRight /></td>
             </tr>
+            <tr v-if="modelsView.after" aria-hidden="true" :style="{ height: modelsView.after + 'px' }"></tr>
           </tbody>
         </table>
       </div>
@@ -464,12 +471,15 @@ function openDay(date: string) {
         <div class="section-title">
           <h2>每日统计</h2>
           <span class="pill">共 {{ dayRows.length }} 天</span>
+          <button v-if="selectedIndex >= 0" type="button" class="link" @click="focusDay(selectedIndex)">
+            定位 {{ selectedDate }}
+          </button>
         </div>
         <Segments label="每日统计排序" :items="dayOrderOptions" v-model="dayOrder" />
       </div>
       <div v-if="!dayRows.length" class="blank">所选范围内没有每日记录</div>
       <div v-else class="table-scroll">
-        <table aria-label="每天的统计数量">
+        <table aria-label="每天的统计数量" :aria-rowcount="daysView.count + 1">
           <thead>
             <tr>
               <th>日期</th>
@@ -481,13 +491,16 @@ function openDay(date: string) {
               <th aria-label="查看当日明细"></th>
             </tr>
           </thead>
-          <tbody>
+          <tbody ref="dayBody" @keydown="dayKey">
+            <tr v-if="daysView.before" aria-hidden="true" :style="{ height: daysView.before + 'px' }"></tr>
             <tr
-              v-for="row in visibleDays"
+              v-for="(row, i) in visibleDays"
+              :data-row="daysView.first + i"
+              :aria-rowindex="daysView.first + i + 2"
               :key="row.key"
-              v-memo="[row]"
-              :class="{ selected: row.selected }"
-              :aria-current="row.selected ? 'date' : undefined"
+              v-memo="[row, row.key === selectedDate]"
+              :class="{ selected: row.key === selectedDate }"
+              :aria-current="row.key === selectedDate ? 'date' : undefined"
               :data-date="row.key"
               @click="openDay(row.key)"
             >
@@ -519,6 +532,7 @@ function openDay(date: string) {
               </td>
               <td><ChevronRight /></td>
             </tr>
+            <tr v-if="daysView.after" aria-hidden="true" :style="{ height: daysView.after + 'px' }"></tr>
           </tbody>
         </table>
       </div>
@@ -673,7 +687,7 @@ td .quality {
   padding: 0;
 }
 .rank-list li + li {
-  border-top: 1px solid var(--rule);
+  box-shadow: inset 0 1px var(--rule);
 }
 .rank-row {
   display: grid;

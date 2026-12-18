@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, onActivated, onDeactivated, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
+import { ref, shallowRef, onActivated, onDeactivated, onUnmounted, computed, watch, nextTick } from 'vue'
 import {
   Activity, Blocks, ChevronDown, Ellipsis, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle,
   RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, X,
@@ -336,10 +336,6 @@ async function load() {
     emit('error', e)
   }
 }
-onMounted(() => {
-  startClock()
-  void load()
-})
 onActivated(() => {
   startClock()
   if (!settings.value || settings.value.config.digest !== props.status.digest) {

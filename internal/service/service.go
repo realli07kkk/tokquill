@@ -73,8 +73,33 @@ func (s *Service) EnableCache() {
 		s.rt = &runtimeState{
 			projEntries: make(map[projCacheKey]projCacheEntry),
 			scanCaches:  make(map[[2]string]*ingest.StatCache),
+			scanDBStamp: currentDBStamp(s.Config.Work),
 		}
 	}
+}
+
+// 授权范围发生变化时及时释放该来源的路径和文件缓存，即使最后一个来源被停用也无需等待下次扫描。
+func (s *Service) forgetAgent(id string) {
+	if s.rt == nil {
+		return
+	}
+	s.rt.scanMu.Lock()
+	for k := range s.rt.scanCaches {
+		if k[0] == id {
+			delete(s.rt.scanCaches, k)
+		}
+	}
+	s.rt.scanMu.Unlock()
+	s.rt.projMu.Lock()
+	for k := range s.rt.projEntries {
+		if k.agentID == id {
+			delete(s.rt.projEntries, k)
+		}
+	}
+	if len(s.rt.projEntries) == 0 {
+		s.rt.projEntries = make(map[projCacheKey]projCacheEntry)
+	}
+	s.rt.projMu.Unlock()
 }
 
 // Close 释放常驻只读数据库连接并清空内存缓存。
@@ -369,7 +394,11 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		}
 		return p, nil
 	case "revoke":
-		return nil, s.Config.Register(r.ID, "")
+		if e := s.Config.Register(r.ID, ""); e != nil {
+			return nil, e
+		}
+		s.forgetAgent(r.ID)
+		return nil, nil
 	case "settings":
 		return s.settings()
 	case "projects":
@@ -404,12 +433,13 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		if e = s.Config.UpdateRoots(r.ID, t.Installed[r.ID], r.Paths, r.Digest, r.AllowShared); e != nil {
 			return nil, e
 		}
+		s.forgetAgent(r.ID)
 		return map[string]any{"agent_id": r.ID, "enabled": r.Op != "disable"}, nil
 	case "interval":
 		return nil, s.Config.Interval(r.Digest, r.Interval)
 	case "rescan":
 		return s.scan(ctx, r)
-	case "status", "agents", "plugins", "overview", "recent":
+	case "status", "agents", "plugins", "overview", "recent", "dashboard":
 	default:
 		return nil, core.Invalid
 	}
@@ -437,10 +467,21 @@ func (s *Service) Do(ctx context.Context, r Request) (result any, err error) {
 		}
 		return d.Recent(ctx, f, now)
 	}
-	if r.Op == "overview" {
+	if r.Op == "overview" || r.Op == "dashboard" {
 		cov, e := s.coverage(ctx, d)
 		if e != nil {
 			return nil, e
+		}
+		if r.Op == "dashboard" {
+			results, e := d.Dashboard(ctx, f)
+			if e != nil {
+				return nil, e
+			}
+			for k, o := range results {
+				o.Coverage = cov
+				results[k] = o
+			}
+			return results, nil
 		}
 		o, e := d.Overview(ctx, f)
 		o.Coverage = cov

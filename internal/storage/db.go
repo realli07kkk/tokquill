@@ -76,6 +76,8 @@ func pool(path string, ro bool) (*sql.DB, error) {
 	} else {
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "synchronous(NORMAL)")
+		// 按本轮 WAL 的有效帧调度被动回写，文件分配长度在复用后仍可能很大。
+		q.Add("_pragma", "wal_autocheckpoint(4096)")
 	}
 	u := url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}
 	db, err := sql.Open("sqlite", u.String())
@@ -84,7 +86,8 @@ func pool(path string, ro bool) (*sql.DB, error) {
 	}
 	if ro {
 		db.SetMaxOpenConns(4)
-		db.SetMaxIdleConns(4)
+		db.SetMaxIdleConns(2)
+		db.SetConnMaxIdleTime(2 * time.Minute)
 	} else {
 		db.SetMaxOpenConns(1)
 	}
@@ -258,8 +261,7 @@ func (d *DB) Archive(ctx context.Context, now int64) (Cleanup, error) {
 	}
 	d.mu.Unlock()
 	if c.Archived > 0 || c.Expired > 0 {
-		// 归档删除明细后顺带做非阻塞检查点与统计优化，避免 WAL 持续膨胀。
-		_, _ = d.write.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
+		// 自动检查点已经按帧数运行，归档不另做一次强制回写。
 		_, _ = d.write.ExecContext(ctx, "PRAGMA optimize")
 	}
 	return c, nil

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDiscardLine(t *testing.T) {
@@ -108,5 +109,35 @@ func TestStopBeforeUnsupported(t *testing.T) {
 		if e = a.Scan(t.Context(), root, s); e != core.Code("BAD_FORMAT") || s.Inserted != int64(1-i) || s.Duplicates != 0 {
 			t.Fatal("invalid cursor at format boundary", i, s.Counts, e)
 		}
+	}
+}
+
+func TestStatCacheScanLifecycle(t *testing.T) {
+	cache := NewStatCache()
+	a := core.Source{Key: core.Key("a"), Generation: core.Key("1"), Role: "usage"}
+	b := core.Source{Key: core.Key("b"), Generation: core.Key("1"), Role: "usage"}
+	now := time.Now()
+	stamp := FileStamp{Size: 1, ModTimeNs: now.Add(-time.Minute).UnixNano()}
+	cache.Record(a, stamp)
+	cache.Record(b, stamp)
+	if cache.FinishScan(true, 2) {
+		t.Fatal("first pass cannot skip pruning")
+	}
+	if !cache.Match(a, stamp, now) || !cache.Match(b, stamp, now) || !cache.FinishScan(true, 2) {
+		t.Fatal("missed unchanged files")
+	}
+	if !cache.Match(b, stamp, now) || cache.FinishScan(true, 1) || cache.Match(a, stamp, now) {
+		t.Fatal("deleted file survived")
+	}
+	if !cache.Match(b, stamp, now) || cache.FinishScan(true, 2) || !cache.Match(b, stamp, now) || cache.FinishScan(true, 1) {
+		t.Fatal("uncached source must prevent skipping cleanup")
+	}
+	if cache.FinishScan(false, 0) || cache.Match(b, stamp, now) {
+		t.Fatal("failed scan left stale cache")
+	}
+	cache.Record(a, stamp)
+	cache.Delete(a)
+	if cache.FinishScan(true, 0) || cache.FinishScan(true, 0) {
+		t.Fatal("incomplete source set skipped cleanup")
 	}
 }
