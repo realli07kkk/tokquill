@@ -8,6 +8,7 @@ import Segments from './Segments.vue'
 import UsageChart from './UsageChart.vue'
 import { CHART_STYLES, previewChartSample, type ChartStyle } from './chart'
 import { agentIssueMessage, issueMessage } from './issues'
+import { BUILTIN_AGENT_ICONS, type AgentIconMeta } from './agentIcons'
 import {
   time,
   size,
@@ -72,19 +73,9 @@ function directories(a: Agent) {
 // 在目录分隔符后提供换行机会，不向展示或复制的路径插入额外字符。
 const pathParts = (dir: string) => dir.match(/[^/\\]*[/\\]|[^/\\]+$/g) ?? [dir]
 const pad2 = (n: number) => (n < 10 ? '0' + n : String(n))
-const builtinBadges: Record<string, { letter: string; tone: string; shape: string }> = {
-  'builtin.codex': { letter: 'Cx', tone: 'sky', shape: '0' },
-  'builtin.claude-code': { letter: 'Cl', tone: 'clay', shape: '1' },
-  'builtin.icode': { letter: 'iC', tone: 'teal', shape: '2' },
-  'builtin.zcode': { letter: 'Zc', tone: 'grape', shape: '3' },
-  'builtin.deepseek-harness': { letter: 'Dh', tone: 'indigo', shape: '5' },
-  'builtin.antigravity': { letter: 'Ag', tone: 'rose', shape: '4' },
-}
-type AgentBadge = { letter: string; tone: string; shape: string; style?: Record<string, string> }
-// 本地字母徽章：内置来源使用固定配色与轮廓，自定义插件按标识生成独立色相。
-function agentBadge(a: Agent): AgentBadge {
-  const preset = builtinBadges[a.agent_id]
-  if (preset) return preset
+type CustomBadge = { letter: string; shape: string; style: Record<string, string> }
+// 自定义插件使用按标识生成独立色相的本地字母徽章。
+function customBadge(a: Agent): CustomBadge {
   const first = Array.from((a.name || a.agent_id).trim())[0] ?? '?'
   const letter = /[a-z]/i.test(first) ? first.toUpperCase() : first
   let hash = 0
@@ -92,7 +83,6 @@ function agentBadge(a: Agent): AgentBadge {
   const hue = hash % 360
   return {
     letter,
-    tone: 'custom',
     shape: String(hash % 6),
     style: {
       '--avatar-a': `hsl(${hue} 62% 30%)`,
@@ -100,12 +90,15 @@ function agentBadge(a: Agent): AgentBadge {
     },
   }
 }
-const badgesByAgent = computed(() => {
-  const map = new Map<string, AgentBadge>()
-  for (const a of props.status.agents) map.set(a.agent_id, agentBadge(a))
+const customBadgesByAgent = computed(() => {
+  const map = new Map<string, CustomBadge>()
+  for (const a of props.status.agents) {
+    if (!BUILTIN_AGENT_ICONS[a.agent_id]) map.set(a.agent_id, customBadge(a))
+  }
   return map
 })
-const badgeOf = (a: Agent) => badgesByAgent.value.get(a.agent_id) ?? agentBadge(a)
+const iconOf = (a: Agent): AgentIconMeta | undefined => BUILTIN_AGENT_ICONS[a.agent_id]
+const customBadgeOf = (a: Agent) => customBadgesByAgent.value.get(a.agent_id) ?? customBadge(a)
 function relativeTime(ms: number, refMs: number) {
   const diff = Math.max(0, refMs - ms)
   const sec = Math.floor(diff / 1000)
@@ -482,12 +475,27 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       <div v-for="a in section.items" :key="a.agent_id" class="source" role="group" :aria-label="a.name">
         <div class="identity source-identity">
           <span
-            class="avatar"
-            :data-tone="badgeOf(a).tone"
-            :data-shape="badgeOf(a).shape"
-            :style="badgeOf(a).style"
+            v-if="iconOf(a)"
+            class="avatar brand"
+            :data-agent="a.agent_id"
             aria-hidden="true"
-          >{{ badgeOf(a).letter }}</span>
+          >
+            <img
+              class="avatar-mark"
+              :class="{ adaptive: iconOf(a)?.adaptive }"
+              :src="iconOf(a)?.src"
+              alt=""
+              draggable="false"
+            />
+          </span>
+          <span
+            v-else
+            class="avatar"
+            data-tone="custom"
+            :data-shape="customBadgeOf(a).shape"
+            :style="customBadgeOf(a).style"
+            aria-hidden="true"
+          >{{ customBadgeOf(a).letter }}</span>
           <div class="identity-text">
             <strong class="selectable">{{ a.name }}</strong>
             <p v-if="section.kind === 'custom'" class="selectable">{{ a.agent_id }} · v{{ a.version }}</p>
@@ -722,12 +730,27 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       <div class="source diagnostic" v-for="a in status.agents" :key="a.agent_id">
         <div class="identity diagnostic-identity">
           <span
-            class="avatar"
-            :data-tone="badgeOf(a).tone"
-            :data-shape="badgeOf(a).shape"
-            :style="badgeOf(a).style"
+            v-if="iconOf(a)"
+            class="avatar brand"
+            :data-agent="a.agent_id"
             aria-hidden="true"
-          >{{ badgeOf(a).letter }}</span>
+          >
+            <img
+              class="avatar-mark"
+              :class="{ adaptive: iconOf(a)?.adaptive }"
+              :src="iconOf(a)?.src"
+              alt=""
+              draggable="false"
+            />
+          </span>
+          <span
+            v-else
+            class="avatar"
+            data-tone="custom"
+            :data-shape="customBadgeOf(a).shape"
+            :style="customBadgeOf(a).style"
+            aria-hidden="true"
+          >{{ customBadgeOf(a).letter }}</span>
           <div class="identity-text">
             <strong>{{ a.name }}</strong>
             <p>{{ a.roots }} 个目录 · {{ a.authorized ? '已授权' : '未授权' }}</p>
@@ -1023,12 +1046,22 @@ p:not(:first-child) {
   -webkit-user-select: none;
   user-select: none;
 }
-.avatar[data-tone='sky'] { --avatar-a: #0b5fa5; --avatar-b: #2b8fd6; }
-.avatar[data-tone='clay'] { --avatar-a: #a33c12; --avatar-b: #d17b2a; }
-.avatar[data-tone='teal'] { --avatar-a: #0c5f58; --avatar-b: #2ba395; }
-.avatar[data-tone='grape'] { --avatar-a: #4f2fa3; --avatar-b: #8a6fe0; }
-.avatar[data-tone='indigo'] { --avatar-a: #1a3f93; --avatar-b: #4677d6; }
-.avatar[data-tone='rose'] { --avatar-a: #8f1f37; --avatar-b: #d6546f; }
+.avatar.brand {
+  border-radius: 10px;
+  background: var(--brand-bg);
+  border: 1px solid var(--edge);
+  box-shadow: var(--brand-shadow);
+}
+.avatar-mark {
+  display: block;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  pointer-events: none;
+}
+.avatar-mark.adaptive {
+  filter: var(--brand-mono-filter);
+}
 .avatar[data-shape='0'] { border-radius: 11px 4px 11px 11px; }
 .avatar[data-shape='1'] { border-radius: 50% 50% 50% 10px; }
 .avatar[data-shape='2'] { border-radius: 4px 11px 11px 11px; }
@@ -1039,6 +1072,13 @@ p:not(:first-child) {
   width: 28px;
   height: 28px;
   font-size: 0.625rem;
+}
+.diagnostic .avatar.brand {
+  border-radius: 8px;
+}
+.diagnostic .avatar-mark {
+  width: 17px;
+  height: 17px;
 }
 .last-success {
   color: var(--muted);

@@ -56,6 +56,9 @@
   --failure: rgb(180 35 32 / 7%);
   --track: #edf1f7;
   --surface-tint: #f7faff;
+  --brand-bg: #f7faff;
+  --brand-shadow: inset 0 1px 0 rgb(255 255 255 / 85%), 0 1px 2px rgb(15 23 42 / 6%);
+  --brand-mono-filter: none;
   --cmp-up: #0b7a55;
   --cmp-up-bg: #e7f5ef;
   --cmp-down: #b42320;
@@ -117,6 +120,9 @@
   --failure: rgb(255 143 134 / 12%);
   --track: #1b2638;
   --surface-tint: #182334;
+  --brand-bg: #1f2a3c;
+  --brand-shadow: inset 0 1px 0 rgb(255 255 255 / 7%), 0 1px 3px rgb(0 0 0 / 28%);
+  --brand-mono-filter: brightness(0) invert(0.95);
   --cmp-up: #6fe3b1;
   --cmp-up-bg: rgb(111 227 177 / 12%);
   --cmp-down: #ff9e96;
