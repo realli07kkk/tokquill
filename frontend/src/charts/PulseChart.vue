@@ -6,12 +6,12 @@ import {
   niceCeilingBig,
   normBig,
   scaleMetric,
-  shouldShowTick,
   smoothPath,
   svgMeetClientX,
   type ChartSlot,
 } from '../chart'
 import { number, tokensCompact, type Bucket } from '../data'
+import { estimateTextWidth, pickTickIndices } from './chartUi'
 
 const props = defineProps<{
   slots: ChartSlot[]
@@ -19,6 +19,7 @@ const props = defineProps<{
   hourly: boolean
   activeIndex?: number
   tabStop: number
+  locked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -55,13 +56,13 @@ const axis = computed(() => scaleMetric(props.rows, metric.value))
 const ceiling = computed(() => BigInt(axis.value.ceiling))
 const yTicks = computed(() => {
   const raw = axis.value.ticks.filter((_, i) => i % 2 === 0)
-  const last = raw.length - 1
+  const last = Math.max(1, raw.length - 1)
   const ceilStr = number(String(stats.value.eventCeil))
   const halfStr = number(String(stats.value.eventCeil / 2n))
   return raw.map((tick, idx) => ({
     exact: tick.exact,
     label: tick.label,
-    y: padT + (plotH * idx) / last,
+    y: padT.value + (plotH.value * idx) / last,
     isBase: idx === last,
     reqLabel: idx === last ? '0' : idx === 0 ? ceilStr : halfStr,
   }))
@@ -126,30 +127,43 @@ const stats = computed(() => {
   }
 })
 
-// SVG 坐标系
-const W = 680
-const H = 204
-const padL = 48
-const padR = 40
-const padT = 22
-const padB = 26
-const plotW = W - padL - padR
-const plotH = H - padT - padB
+// SVG 坐标系随容器尺寸自适应（1:1 视口单位），避免高度压缩时刻度文字被整体缩小。
+const size = ref({ w: 680, h: 204 })
+const W = computed(() => size.value.w)
+const H = computed(() => size.value.h)
+const compact = computed(() => H.value < 150)
+const padT = computed(() => (compact.value ? 14 : 20))
+const padB = computed(() => (compact.value ? 21 : 26))
+const plotH = computed(() => Math.max(36, H.value - padT.value - padB.value))
+const padL = computed(() => {
+  const widest = yTicks.value.reduce((m, tick) => Math.max(m, estimateTextWidth(tick.label, 12)), 0)
+  return Math.max(30, Math.ceil(widest) + 12)
+})
+const padR = computed(() => {
+  if (stats.value.maxEvents <= 0n) return 12
+  const widest = yTicks.value.reduce((m, tick) => Math.max(m, estimateTextWidth(tick.reqLabel, 11)), 0)
+  return Math.max(16, Math.ceil(widest) + 12)
+})
+const plotW = computed(() => Math.max(40, W.value - padL.value - padR.value))
+const tickLabelW = computed(() =>
+  Math.max(1, ...props.slots.map((slot) => estimateTextWidth(slot.label, 12))),
+)
 
 const layout = computed(() => {
   const count = Math.max(1, props.slots.length)
-  const stepX = plotW / count
+  const stepX = plotW.value / count
   const barW = Math.min(34, Math.max(5, stepX * 0.56))
+  const tickSet = new Set(pickTickIndices(count, plotW.value, tickLabelW.value, props.hourly))
   const items = props.slots.map((slot, i) => {
-    const cx = padL + stepX * (i + 0.5)
+    const cx = padL.value + stepX * (i + 0.5)
     const v = bigVal(slot.bucket, metric.value)
     const isUnknown = Boolean(slot.bucket && v == null)
     const isZero = v === 0n
     const isPartial = slot.bucket?.metrics[metric.value]?.quality === 'Partial'
-    const h = v != null && v > 0n ? Math.max(3, normBig(v, ceiling.value) * plotH) : isZero ? 2.5 : 0
-    const y = padT + plotH - h
+    const h = v != null && v > 0n ? Math.max(3, normBig(v, ceiling.value) * plotH.value) : isZero ? 2.5 : 0
+    const y = padT.value + plotH.value - h
     const ev = bigEvents(slot.bucket)
-    const evY = padT + plotH - normBig(ev, stats.value.eventCeil) * plotH
+    const evY = padT.value + plotH.value - normBig(ev, stats.value.eventCeil) * plotH.value
     return {
       slot,
       i,
@@ -164,13 +178,70 @@ const layout = computed(() => {
       isZero,
       isPartial,
       isPeak: i === stats.value.peakIndex,
-      showTick: shouldShowTick(i, count, props.hourly),
+      showTick: tickSet.has(i),
     }
   })
   const linePts = items.map((it): [number, number] => [it.cx, it.evY])
-  const reqPath = stats.value.maxEvents > 0n ? smoothPath(linePts, padT + plotH, padT) : ''
-  const avgY = stats.value.avg != null ? padT + plotH - normBig(stats.value.avg, ceiling.value) * plotH : null
-  return { stepX, items, reqPath, avgY }
+  const reqPath = stats.value.maxEvents > 0n ? smoothPath(linePts, padT.value + plotH.value, padT.value) : ''
+  const avgY =
+    stats.value.avg != null
+      ? padT.value + plotH.value - normBig(stats.value.avg, ceiling.value) * plotH.value
+      : null
+  let avgLabel: { x: number; y: number; w: number; h: number; text: string } | null = null
+  if (stats.value.avg != null) {
+    const text = `均值 ${stats.value.avgText}`
+    const w = Math.ceil(estimateTextWidth(text, 11)) + 10
+    const h = 17
+    const y = padT.value + 3
+    const leftX = padL.value + 3
+    const rightX = W.value - padR.value - w - 3
+    const peak = stats.value.peakIndex >= 0 ? items[stats.value.peakIndex] : null
+    const preferLeft = peak ? peak.cx >= padL.value + plotW.value / 2 : true
+    const scoreAt = (x: number) => {
+      let score = 0
+      for (const it of items) {
+        if (
+          it.h > 0 &&
+          x < it.x + it.barW + 3 &&
+          x + w > it.x - 3 &&
+          y < it.y + it.h &&
+          y + h > it.y
+        ) {
+          score += 2
+        }
+        if (it.cx >= x - 2 && it.cx <= x + w + 2 && it.evY >= y - 3 && it.evY <= y + h + 3) {
+          score += 3
+        }
+      }
+      if (stats.value.maxEvents > 0n) {
+        for (let k = 0; k < items.length - 1; k++) {
+          const a = items[k]
+          const b = items[k + 1]
+          if (b.cx < x || a.cx > x + w) continue
+          const lo = Math.max(x, a.cx)
+          const hi = Math.min(x + w, b.cx)
+          if (lo > hi) continue
+          const span = b.cx - a.cx || 1
+          const yA = a.evY + ((b.evY - a.evY) * (lo - a.cx)) / span
+          const yB = a.evY + ((b.evY - a.evY) * (hi - a.cx)) / span
+          if (Math.max(yA, yB) >= y - 3 && Math.min(yA, yB) <= y + h + 3) score += 3
+        }
+      }
+      if (peak) {
+        const badgeY = Math.max(10, peak.y - 9)
+        if (peak.cx + 20 > x && peak.cx - 20 < x + w && badgeY + 8 > y && badgeY - 8 < y + h) {
+          score += 6
+        }
+      }
+      if (avgY != null && avgY > y - 1 && avgY < y + h + 1) score += 1
+      return score
+    }
+    const first = preferLeft ? leftX : rightX
+    const second = preferLeft ? rightX : leftX
+    const x = scoreAt(first) <= scoreAt(second) ? first : second
+    avgLabel = { x: Math.max(padL.value + 2, x), y, w, h, text }
+  }
+  return { stepX, items, reqPath, avgY, avgLabel }
 })
 
 const dotRadius = computed(() => (props.slots.length > 20 ? 2.2 : 3))
@@ -183,14 +254,31 @@ const peakItem = computed(() =>
 
 const svgEl = ref<SVGSVGElement>()
 let svgRect: DOMRect | null = null
-const svgResize = new ResizeObserver(() => {
+function syncSize(width?: number, height?: number) {
+  if (width == null || height == null) {
+    const rect = svgEl.value?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return
+    width = rect.width
+    height = rect.height
+  }
+  const w = Math.round(width)
+  const h = Math.round(height)
+  if (w > 0 && h > 0 && (w !== size.value.w || h !== size.value.h)) size.value = { w, h }
+}
+const svgResize = new ResizeObserver((entries) => {
   svgRect = null
+  const box = entries[0]?.contentRect
+  if (box) syncSize(box.width, box.height)
 })
 onMounted(() => {
-  if (svgEl.value) svgResize.observe(svgEl.value)
+  if (svgEl.value) {
+    syncSize()
+    svgResize.observe(svgEl.value)
+  }
 })
 onActivated(() => {
   svgRect = null
+  syncSize()
 })
 onDeactivated(() => {
   svgRect = null
@@ -207,10 +295,11 @@ function anchorXFor(index: number): number | undefined {
   const rect = svgRect ?? svgEl.value?.getBoundingClientRect() ?? null
   if (!rect) return undefined
   svgRect = rect
-  return svgMeetClientX(rect, W, H, item.cx)
+  return svgMeetClientX(rect, W.value, H.value, item.cx)
 }
 
 function onZoneOver(event: MouseEvent) {
+  if (props.locked) return
   const target = event.target as Element | null
   const raw = target?.getAttribute('data-i')
   if (raw == null) return
@@ -299,7 +388,7 @@ function onKey(event: KeyboardEvent, index: number) {
             />
             <text
               :x="padL - 7"
-              :y="tick.y + 3.5"
+              :y="tick.y + 4"
               text-anchor="end"
               class="axis-text"
             >
@@ -308,7 +397,7 @@ function onKey(event: KeyboardEvent, index: number) {
             <text
               v-if="stats.maxEvents > 0n"
               :x="W - padR + 7"
-              :y="tick.y + 3.5"
+              :y="tick.y + 4"
               text-anchor="start"
               class="axis-req"
             >
@@ -327,15 +416,6 @@ function onKey(event: KeyboardEvent, index: number) {
             class="avg-line"
             :stroke="palette.accent"
           />
-          <text
-            :x="W - padR - 3"
-            :y="Math.max(padT + 9, layout.avgY - 4)"
-            text-anchor="end"
-            class="avg-label"
-            :fill="palette.accent"
-          >
-            均值 {{ stats.avgText }}
-          </text>
         </g>
 
         <!-- 垂直准星（纯 transform 位移，零 SVG 几何重排） -->
@@ -346,15 +426,16 @@ function onKey(event: KeyboardEvent, index: number) {
           x2="0"
           :y2="padT + plotH"
           class="guide-line"
+          :class="{ locked }"
           :style="activeItem ? { transform: `translateX(${activeItem.cx}px)` } : undefined"
         />
 
-        <!-- 柱体层 -->
-        <g :class="{ inspecting: activeIndex != null }">
+        <!-- 柱体层：切换指标时重建柱组，以短促生长动画提示数值变化 -->
+        <g :key="metric" :class="{ inspecting: activeIndex != null }">
           <g
             v-for="item in layout.items"
             :key="item.slot.key"
-            v-memo="[item, activeIndex === item.i, palette.bottom]"
+            v-memo="[item, activeIndex === item.i, palette.bottom, locked]"
             class="col"
             :class="{ selected: activeIndex === item.i }"
           >
@@ -399,10 +480,11 @@ function onKey(event: KeyboardEvent, index: number) {
             <text
               v-if="item.showTick"
               :x="item.cx"
-              :y="H - 7"
+              :y="H - 5"
+              :data-i="item.i"
               text-anchor="middle"
               class="x-tick"
-              :class="{ active: activeIndex === item.i }"
+              :class="{ active: activeIndex === item.i, locked: locked && activeIndex === item.i }"
             >
               {{ item.slot.label }}
             </text>
@@ -429,6 +511,26 @@ function onKey(event: KeyboardEvent, index: number) {
             class="req-dot active"
             :style="activeItem ? { transform: `translate(${activeItem.cx}px, ${activeItem.evY}px)` } : undefined"
           />
+        </g>
+
+        <!-- 均值标签：置于图表顶部空白区，避开峰值且带不透明底色 -->
+        <g v-if="layout.avgLabel" class="avg-tag" aria-hidden="true">
+          <rect
+            :x="layout.avgLabel.x"
+            :y="layout.avgLabel.y"
+            :width="layout.avgLabel.w"
+            :height="layout.avgLabel.h"
+            rx="4"
+            class="avg-backing"
+          />
+          <text
+            :x="layout.avgLabel.x + 5"
+            :y="layout.avgLabel.y + 12.5"
+            class="avg-label"
+            :fill="palette.accent"
+          >
+            {{ layout.avgLabel.text }}
+          </text>
         </g>
 
         <!-- 峰值角标（置顶渲染于柱体与折线之上，避免被请求数折线遮挡） -->
@@ -551,23 +653,34 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .axis-text, .x-tick {
   fill: var(--tertiary);
-  font-size: 10px;
+  font-size: 12px;
 }
 .axis-req {
   fill: #e08b20;
-  font-size: 9.5px;
+  font-size: 11px;
   opacity: 0.85;
 }
 .x-tick.active {
   fill: var(--accent);
+}
+.x-tick.locked {
+  font-weight: 650;
 }
 .avg-line {
   stroke-width: 1.1;
   stroke-dasharray: 5 4;
   stroke-opacity: 0.48;
 }
+.avg-tag {
+  pointer-events: none;
+}
+.avg-backing {
+  fill: var(--surface);
+  stroke: var(--edge);
+  stroke-width: 1;
+}
 .avg-label {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 .guide-line {
@@ -575,6 +688,11 @@ function onKey(event: KeyboardEvent, index: number) {
   stroke-width: 1;
   stroke-dasharray: 3 3;
   stroke-opacity: 0.55;
+}
+.guide-line.locked {
+  stroke-width: 1.5;
+  stroke-dasharray: none;
+  stroke-opacity: 0.9;
 }
 .col {
   transition: opacity 90ms ease;
@@ -586,13 +704,15 @@ function onKey(event: KeyboardEvent, index: number) {
   transform-box: fill-box;
   transform-origin: bottom;
   animation: grow 260ms var(--ease-apple);
+  transition: y 180ms var(--ease-apple), height 180ms var(--ease-apple), fill 140ms ease,
+    opacity 140ms ease;
 }
 @keyframes grow {
   from { transform: scaleY(0); }
 }
 .unknown-mark {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .peak-layer {
   pointer-events: none;
@@ -603,7 +723,7 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .peak-badge {
   fill: #fff;
-  font-size: 8.5px;
+  font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.03em;
 }
@@ -617,6 +737,7 @@ function onKey(event: KeyboardEvent, index: number) {
   fill: var(--surface);
   stroke: #e08b20;
   stroke-width: 1.8;
+  transition: cx 180ms var(--ease-apple), cy 180ms var(--ease-apple), r 180ms var(--ease-apple);
 }
 .req-dot.active {
   fill: #e08b20;

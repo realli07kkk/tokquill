@@ -106,12 +106,21 @@ const tokenUnits: readonly [bigint, string, bigint][] = [
   [100_000_000n, '亿', 0n],
 ]
 
-function formatTokenScale(v: string | null | undefined, compact: boolean) {
-  if (v == null) return '—'
-  const raw = BigInt(v)
+export type TokenDisplay = { value: string; unit: string; scaled: boolean }
+
+type TokenScale = { negative: boolean; whole: string; frac: bigint | null; unit: string | null }
+
+function scaleToken(v?: string | null): TokenScale | null {
+  if (v == null) return null
+  let raw: bigint
+  try {
+    raw = BigInt(v)
+  } catch {
+    return null
+  }
   const negative = raw < 0n
   const abs = negative ? -raw : raw
-  if (abs < 10_000n) return (negative ? '-' : '') + groupDigits(abs.toString())
+  if (abs < 10_000n) return { negative, whole: groupDigits(abs.toString()), frac: null, unit: null }
   let idx = 0
   for (let i = tokenUnits.length - 1; i >= 0; i--) {
     if (abs >= tokenUnits[i][0]) {
@@ -127,17 +136,34 @@ function formatTokenScale(v: string | null | undefined, compact: boolean) {
     divisor = tokenUnits[idx][0]
     scaled = (abs * 100n + divisor / 2n) / divisor
   }
-  const whole = scaled / 100n
-  const frac = scaled % 100n
-  const decimal =
-    frac === 0n
-      ? ''
-      : frac % 10n === 0n
-        ? '.' + String(frac / 10n)
-        : '.' + (frac < 10n ? '0' + String(frac) : String(frac))
-  const num = (negative ? '-' : '') + groupDigits(whole.toString()) + decimal
-  const unit = tokenUnits[idx][1]
-  return compact ? num + unit : num + ' ' + unit + ' token'
+  return {
+    negative,
+    whole: groupDigits((scaled / 100n).toString()),
+    frac: scaled % 100n,
+    unit: tokenUnits[idx][1],
+  }
+}
+
+function tokenNumber(scale: TokenScale, fixed: boolean) {
+  const sign = scale.negative ? '-' : ''
+  if (scale.unit == null || scale.frac == null) return sign + scale.whole
+  let decimal = ''
+  if (fixed) decimal = '.' + (scale.frac < 10n ? '0' + String(scale.frac) : String(scale.frac))
+  else if (scale.frac !== 0n) {
+    decimal =
+      scale.frac % 10n === 0n
+        ? '.' + String(scale.frac / 10n)
+        : '.' + (scale.frac < 10n ? '0' + String(scale.frac) : String(scale.frac))
+  }
+  return sign + scale.whole + decimal
+}
+
+function formatTokenScale(v: string | null | undefined, compact: boolean) {
+  const scale = scaleToken(v)
+  if (!scale) return '—'
+  const num = tokenNumber(scale, false)
+  if (scale.unit == null) return num
+  return compact ? num + scale.unit : num + ' ' + scale.unit + ' token'
 }
 
 export function tokens(v?: string | null) {
@@ -146,6 +172,16 @@ export function tokens(v?: string | null) {
 
 export function tokensCompact(v?: string | null) {
   return formatTokenScale(v, true)
+}
+
+export function tokenParts(raw?: string | null): TokenDisplay {
+  const scale = scaleToken(raw)
+  if (!scale) return { value: '—', unit: '', scaled: false }
+  return {
+    value: tokenNumber(scale, true),
+    unit: scale.unit ?? '',
+    scaled: scale.unit != null,
+  }
 }
 
 export function displayWidth(text: string) {

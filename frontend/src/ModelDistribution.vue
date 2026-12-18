@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { flexWeight, note, number, ratio, tokens, value, type Bucket } from './data'
+import { flexWeight, note, number, ratio, tokenParts, value, type Bucket } from './data'
 
 const props = defineProps<{
   models: Bucket[]
@@ -39,16 +39,18 @@ const modelItems = computed(() => {
   return sortedModels.value.map((item) => {
     const raw = value(item.bucket)
     const pct = sum && raw != null ? ratio(raw, sum) : null
-    const tokText = tokens(raw)
+    const display = tokenParts(raw)
+    const tokText = display.unit ? `${display.value} ${display.unit}` : display.value
     return {
       ...item,
       hasBar: Boolean(raw && raw !== '0'),
       weight: flexWeight(raw, sum),
+      display,
       tokensText: tokText,
       pctText: pct != null ? pct.toFixed(1) + '%' : '—',
       meterScale: pct != null ? pct / 100 : 0,
       barTitle: pct != null ? `${item.name} · ${pct.toFixed(1)}% · ${tokText}` : item.name,
-      rowTitle: item.name + (raw != null ? ' · ' + number(raw) + ' token' : ''),
+      rowTitle: item.name + (raw != null ? ' · ' + number(raw) + ' Token' : ''),
       noteText: note(item.bucket),
     }
   })
@@ -120,7 +122,10 @@ function onHoverLeave() {
               <span class="truncate">{{ item.name }}</span>
             </span>
             <span class="model-val">
-              <b>{{ item.tokensText }}</b>
+              <b>{{ item.display.value }}</b
+              ><span v-if="item.display.unit" class="num-unit">{{
+                ' ' + item.display.unit
+              }}</span>
               <em>{{ item.pctText }}</em>
             </span>
           </div>
@@ -143,7 +148,7 @@ function onHoverLeave() {
 .model-dist {
   display: flex;
   flex-direction: column;
-  padding: var(--space) var(--inset);
+  padding: 14px var(--inset) 13px;
   min-width: 0;
 }
 .model-head {
@@ -151,18 +156,25 @@ function onHoverLeave() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 20px;
+}
+.model-head h2 {
+  font-size: 0.9375rem;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.01em;
 }
 .model-head .pill {
   font-size: var(--caption);
   color: var(--muted);
-  background: var(--hover);
+  background: var(--well);
   border-radius: var(--pill);
   padding: 2px 9px;
 }
 .model-bar {
   display: flex;
-  gap: 2px;
-  height: 10px;
+  gap: 3px;
+  height: 8px;
   margin: 12px 0 10px;
   background: var(--well);
   border-radius: var(--pill);
@@ -172,6 +184,7 @@ function onHoverLeave() {
 .model-bar i {
   flex-basis: 0;
   min-width: 3px;
+  border-radius: var(--pill);
   transition: flex-grow 240ms var(--ease-apple), opacity 110ms ease;
 }
 .model-bar i.dimmed {
@@ -220,7 +233,7 @@ function onHoverLeave() {
   min-width: 0;
   flex: 1;
   font-size: var(--body);
-  font-weight: 500;
+  font-weight: 550;
   color: var(--text);
 }
 .model-name i {
@@ -232,23 +245,29 @@ function onHoverLeave() {
 .model-val {
   display: inline-flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 4px;
   flex: none;
   font-size: var(--caption);
 }
 .model-val b {
   color: var(--text);
-  font-weight: 600;
+  font-weight: 650;
+}
+.model-val .num-unit {
+  font-size: var(--caption);
+  font-weight: 500;
+  color: var(--tertiary);
+  margin-right: 2px;
 }
 .model-val em {
   font-style: normal;
   color: var(--muted);
-  min-width: 38px;
+  min-width: 40px;
   text-align: right;
 }
 .model-meter {
   height: 4px;
-  background: var(--well);
+  background: var(--track);
   border-radius: var(--pill);
   overflow: hidden;
 }
@@ -267,8 +286,15 @@ function onHoverLeave() {
   font-weight: 400;
 }
 @media (max-height: 740px) {
-  .model-dist { padding-block: 10px; }
-  .model-bar { margin: 8px 0 6px; }
-  .model-row { padding: 4px 6px; gap: 3px; }
+  .model-dist {
+    padding-block: 10px;
+  }
+  .model-bar {
+    margin: 8px 0 6px;
+  }
+  .model-row {
+    padding: 4px 6px;
+    gap: 3px;
+  }
 }
 </style>

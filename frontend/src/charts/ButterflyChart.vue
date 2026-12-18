@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId } from 'vue'
-import { bigEvents, bigVal, niceCeilingBig, normBig, shouldShowTick, svgMeetClientX, type ChartSlot } from '../chart'
+import { bigEvents, bigVal, niceCeilingBig, normBig, svgMeetClientX, type ChartSlot } from '../chart'
 import { tokensCompact, type Bucket } from '../data'
+import { estimateTextWidth, pickTickIndices } from './chartUi'
 
 const props = defineProps<{
   slots: ChartSlot[]
@@ -9,6 +10,7 @@ const props = defineProps<{
   hourly: boolean
   activeIndex?: number
   tabStop: number
+  locked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -19,16 +21,28 @@ const emit = defineEmits<{
 }>()
 
 const uid = useId()
-const W = 680
-const H = 224
-const padL = 50
+// 坐标系随容器自适应，刻度保持 11px 以上实际像素且不依赖固定纵横比。
+const size = ref({ w: 680, h: 224 })
+const W = computed(() => size.value.w)
+const H = computed(() => size.value.h)
+const compact = computed(() => H.value < 170)
+const padT = computed(() => (compact.value ? 10 : 14))
+const padB = computed(() => (compact.value ? 10 : 16))
+const midY = computed(() => Math.max(padT.value + 30, Math.round(H.value * 0.54)))
+const topH = computed(() => Math.max(14, midY.value - padT.value - 10))
+const botH = computed(() => Math.max(12, H.value - padB.value - midY.value - 14))
+const padL = computed(() => {
+  const widest = [...summary.value.inTicks, ...summary.value.outTicks].reduce(
+    (m, tick) => Math.max(m, estimateTextWidth(tick.label, 11.5)),
+    0,
+  )
+  return Math.max(30, Math.ceil(widest) + 12)
+})
 const padR = 14
-const padT = 14
-const padB = 16
-const midY = 122
-const topH = midY - padT - 10
-const botH = H - padB - midY - 14
-const plotW = W - padL - padR
+const plotW = computed(() => Math.max(40, W.value - padL.value - padR))
+const tickLabelW = computed(() =>
+  Math.max(1, ...props.slots.map((slot) => estimateTextWidth(slot.label, 11.5))),
+)
 
 const summary = computed(() => {
   let sumIn = 0n
@@ -63,31 +77,38 @@ const summary = computed(() => {
 
   const ceilIn = niceCeilingBig(maxIn > 0n ? maxIn : 4n)
   const ceilOut = niceCeilingBig(maxOut > 0n ? maxOut : 4n)
+  const inTicks = [
+    ...(topH.value >= 34
+      ? [{ key: 'in-0.5', y: midY.value - 10 - topH.value * 0.5, label: tokensCompact(String(ceilIn / 2n)) }]
+      : []),
+    { key: 'in-1', y: midY.value - 10 - topH.value, label: tokensCompact(String(ceilIn)) },
+  ]
+  const outTicks = [
+    ...(botH.value >= 30
+      ? [{ key: 'out-0.5', y: midY.value + 14 + botH.value * 0.5, label: tokensCompact(String(ceilOut / 2n)) }]
+      : []),
+    { key: 'out-1', y: midY.value + 14 + botH.value, label: tokensCompact(String(ceilOut)) },
+  ]
   return {
     sumInText: hasIn ? tokensCompact(String(sumIn)) : '—',
     sumOutText: hasOut ? tokensCompact(String(sumOut)) : '—',
     ratioPct,
     ceilIn,
     ceilOut,
-    inTicks: [
-      { key: 'in-0.5', y: midY - 10 - topH * 0.5, label: tokensCompact(String(ceilIn / 2n)) },
-      { key: 'in-1', y: midY - 10 - topH, label: tokensCompact(String(ceilIn)) },
-    ],
-    outTicks: [
-      { key: 'out-0.5', y: midY + 14 + botH * 0.5, label: tokensCompact(String(ceilOut / 2n)) },
-      { key: 'out-1', y: midY + 14 + botH, label: tokensCompact(String(ceilOut)) },
-    ],
+    inTicks,
+    outTicks,
     maxEvents: maxEvents > 0n ? maxEvents : 1n,
   }
 })
 
 const layout = computed(() => {
   const count = Math.max(1, props.slots.length)
-  const stepX = plotW / count
+  const stepX = plotW.value / count
   const barW = Math.min(28, Math.max(5, stepX * 0.54))
+  const tickSet = new Set(pickTickIndices(count, plotW.value, tickLabelW.value, props.hourly))
 
   const items = props.slots.map((slot, i) => {
-    const cx = padL + stepX * (i + 0.5)
+    const cx = padL.value + stepX * (i + 0.5)
     const x = cx - barW / 2
     const inTotal = bigVal(slot.bucket, 'input_total')
     const read = bigVal(slot.bucket, 'cache_read')
@@ -96,7 +117,12 @@ const layout = computed(() => {
     const out = bigVal(slot.bucket, 'output')
     const ev = bigEvents(slot.bucket)
 
-    const hIn = inTotal != null && inTotal > 0n ? Math.max(3, normBig(inTotal, summary.value.ceilIn) * topH) : inTotal === 0n ? 2 : 0
+    const hIn =
+      inTotal != null && inTotal > 0n
+        ? Math.max(3, normBig(inTotal, summary.value.ceilIn) * topH.value)
+        : inTotal === 0n
+          ? 2
+          : 0
     const completeParts =
       inTotal != null &&
       inTotal > 0n &&
@@ -116,11 +142,16 @@ const layout = computed(() => {
       hPlain = hIn
     }
 
-    const yRead = midY - 10 - hRead
+    const yRead = midY.value - 10 - hRead
     const yPlain = yRead - hPlain
     const yWrite = yPlain - hWrite
 
-    const hOut = out != null && out > 0n ? Math.max(3, normBig(out, summary.value.ceilOut) * botH) : out === 0n ? 2 : 0
+    const hOut =
+      out != null && out > 0n
+        ? Math.max(3, normBig(out, summary.value.ceilOut) * botH.value)
+        : out === 0n
+          ? 2
+          : 0
     const reqR = ev > 0n ? 1.8 + normBig(ev, summary.value.maxEvents) * 3.2 : 0
 
     return {
@@ -141,7 +172,7 @@ const layout = computed(() => {
       reqR,
       unknownIn: Boolean(slot.bucket && inTotal == null),
       unknownOut: Boolean(slot.bucket && out == null),
-      showTick: shouldShowTick(i, count, props.hourly),
+      showTick: tickSet.has(i),
     }
   })
 
@@ -154,14 +185,31 @@ const activeItem = computed(() =>
 
 const svgEl = ref<SVGSVGElement>()
 let svgRect: DOMRect | null = null
-const svgResize = new ResizeObserver(() => {
+function syncSize(width?: number, height?: number) {
+  if (width == null || height == null) {
+    const rect = svgEl.value?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return
+    width = rect.width
+    height = rect.height
+  }
+  const w = Math.round(width)
+  const h = Math.round(height)
+  if (w > 0 && h > 0 && (w !== size.value.w || h !== size.value.h)) size.value = { w, h }
+}
+const svgResize = new ResizeObserver((entries) => {
   svgRect = null
+  const box = entries[0]?.contentRect
+  if (box) syncSize(box.width, box.height)
 })
 onMounted(() => {
-  if (svgEl.value) svgResize.observe(svgEl.value)
+  if (svgEl.value) {
+    syncSize()
+    svgResize.observe(svgEl.value)
+  }
 })
 onActivated(() => {
   svgRect = null
+  syncSize()
 })
 onDeactivated(() => {
   svgRect = null
@@ -178,10 +226,11 @@ function anchorXFor(index: number): number | undefined {
   const rect = svgRect ?? svgEl.value?.getBoundingClientRect() ?? null
   if (!rect) return undefined
   svgRect = rect
-  return svgMeetClientX(rect, W, H, item.cx)
+  return svgMeetClientX(rect, W.value, H.value, item.cx)
 }
 
 function onZoneOver(event: MouseEvent) {
+  if (props.locked) return
   const target = event.target as Element | null
   const raw = target?.getAttribute('data-i')
   if (raw == null) return
@@ -231,11 +280,11 @@ function onKey(event: KeyboardEvent, index: number) {
         <g aria-hidden="true">
           <template v-for="t in summary.inTicks" :key="t.key">
             <line :x1="padL" :y1="t.y" :x2="W - padR" :y2="t.y" class="grid-line" />
-            <text :x="padL - 7" :y="t.y + 3.5" text-anchor="end" class="axis-in">{{ t.label }}</text>
+            <text :x="padL - 7" :y="t.y + 4" text-anchor="end" class="axis-in">{{ t.label }}</text>
           </template>
           <template v-for="t in summary.outTicks" :key="t.key">
             <line :x1="padL" :y1="t.y" :x2="W - padR" :y2="t.y" class="grid-line" />
-            <text :x="padL - 7" :y="t.y + 3.5" text-anchor="end" class="axis-out">{{ t.label }}</text>
+            <text :x="padL - 7" :y="t.y + 4" text-anchor="end" class="axis-out">{{ t.label }}</text>
           </template>
           <rect :x="padL" :y="midY - 8" :width="plotW" height="20" rx="5" class="mid-track" />
         </g>
@@ -247,6 +296,7 @@ function onKey(event: KeyboardEvent, index: number) {
           x2="0"
           :y2="H - padB"
           class="guide-line"
+          :class="{ locked }"
           :style="activeItem ? { transform: `translateX(${activeItem.cx}px)` } : undefined"
         />
 
@@ -254,7 +304,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <g
             v-for="item in layout.items"
             :key="item.slot.key"
-            v-memo="[item, activeIndex === item.i]"
+            v-memo="[item, activeIndex === item.i, locked]"
             class="col"
             :class="{ selected: activeIndex === item.i }"
           >
@@ -320,9 +370,10 @@ function onKey(event: KeyboardEvent, index: number) {
               v-if="item.showTick"
               :x="item.cx"
               :y="midY + 5"
+              :data-i="item.i"
               text-anchor="middle"
               class="mid-tick"
-              :class="{ active: activeIndex === item.i }"
+              :class="{ active: activeIndex === item.i, locked: locked && activeIndex === item.i }"
             >
               {{ item.slot.label }}
             </text>
@@ -407,28 +458,36 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .axis-in {
   fill: var(--read-bar);
-  font-size: 9.5px;
+  font-size: 11.5px;
 }
 .axis-out {
   fill: var(--accent);
-  font-size: 9.5px;
+  font-size: 11.5px;
 }
 .mid-track {
   fill: var(--hover);
 }
 .mid-tick {
   fill: var(--muted);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 500;
 }
 .mid-tick.active {
   fill: var(--accent);
+}
+.mid-tick.locked {
+  font-weight: 650;
 }
 .guide-line {
   stroke: var(--accent);
   stroke-width: 1;
   stroke-dasharray: 3 3;
   stroke-opacity: 0.55;
+}
+.guide-line.locked {
+  stroke-width: 1.5;
+  stroke-dasharray: none;
+  stroke-opacity: 0.9;
 }
 .col {
   transition: opacity 90ms ease;
@@ -449,7 +508,7 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .unknown-mark {
   fill: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 .req-dot {
   fill: #e08b20;

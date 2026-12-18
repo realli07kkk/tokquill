@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId } from 'vue'
-import { bigEvents, bigVal, normBig, shouldShowTick, smoothPath, type ChartSlot } from '../chart'
+import { bigEvents, bigVal, normBig, smoothPath, type ChartSlot } from '../chart'
 import { number, tokensCompact, type Bucket } from '../data'
+import { estimateTextWidth, pickTickIndices } from './chartUi'
 
 const props = defineProps<{
   slots: ChartSlot[]
@@ -9,6 +10,7 @@ const props = defineProps<{
   hourly: boolean
   activeIndex?: number
   tabStop: number
+  locked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -94,24 +96,38 @@ const matrix = computed(() => {
     return { ...spec, cells, sumText }
   })
 
+  const cellsW = Math.max(60, (wrapWidth.value || 680) - 146)
+  const tickW = Math.max(1, ...props.slots.map((s) => estimateTextWidth(s.label, 12)))
+  const tickSet = new Set(pickTickIndices(count, cellsW, tickW, props.hourly, 10))
   const ticks = props.slots.map((s, i) => ({
     i,
-    label: shouldShowTick(i, count, props.hourly) ? s.label : '',
+    label: tickSet.has(i) ? s.label : '',
   }))
 
   return { count, ridgePts, ridgeLine, ridgeArea, lanes, ticks }
 })
 
 const wrapEl = ref<HTMLElement>()
+const wrapWidth = ref(0)
 let cellsRect: DOMRect | null = null
-const wrapResize = new ResizeObserver(() => {
+function syncWrapWidth() {
+  const width = Math.round(wrapEl.value?.getBoundingClientRect().width ?? 0)
+  if (width > 0 && width !== wrapWidth.value) wrapWidth.value = width
+}
+const wrapResize = new ResizeObserver((entries) => {
   cellsRect = null
+  const width = Math.round(entries[0]?.contentRect.width ?? 0)
+  if (width > 0 && width !== wrapWidth.value) wrapWidth.value = width
 })
 onMounted(() => {
-  if (wrapEl.value) wrapResize.observe(wrapEl.value)
+  if (wrapEl.value) {
+    syncWrapWidth()
+    wrapResize.observe(wrapEl.value)
+  }
 })
 onActivated(() => {
   cellsRect = null
+  syncWrapWidth()
 })
 onDeactivated(() => {
   cellsRect = null
@@ -131,6 +147,7 @@ function anchorXFor(index: number): number | undefined {
 }
 
 function onCellOver(event: MouseEvent) {
+  if (props.locked) return
   const target = event.target as Element | null
   const raw = target?.getAttribute('data-i')
   if (raw == null) return
@@ -153,7 +170,7 @@ function onKey(event: KeyboardEvent, index: number) {
   <div
     ref="wrapEl"
     class="matrix-wrap"
-    :class="{ inspecting: activeIndex != null }"
+    :class="{ inspecting: activeIndex != null, locked }"
     role="group"
     :aria-label="hourly ? '分时五维热力矩阵，左右方向键切换时段' : '每日五维热力矩阵，左右方向键切换日期'"
     @mouseenter="refreshCellsRect"
@@ -199,13 +216,14 @@ function onKey(event: KeyboardEvent, index: number) {
         <div
           v-for="cell in lane.cells"
           :key="cell.key"
-          v-memo="[cell, activeIndex === cell.i, li === 0 && cell.i === tabStop]"
+          v-memo="[cell, activeIndex === cell.i, li === 0 && cell.i === tabStop, locked]"
           class="cell"
           :data-i="cell.i"
           :class="{
             peak: cell.isPeak,
             unknown: cell.unknown,
             active: activeIndex === cell.i,
+            locked: locked && activeIndex === cell.i,
           }"
           :style="cell.bg ? { background: cell.bg, color: `rgb(${lane.rgb})` } : undefined"
           :role="li === 0 ? 'img' : undefined"
@@ -223,7 +241,12 @@ function onKey(event: KeyboardEvent, index: number) {
     <div class="lane axis-lane" aria-hidden="true">
       <div></div>
       <div class="ticks" :style="{ gridTemplateColumns: `repeat(${matrix.count}, minmax(0, 1fr))` }">
-        <span v-for="t in matrix.ticks" :key="t.i" :class="{ active: activeIndex === t.i }">
+        <span
+          v-for="t in matrix.ticks"
+          :key="t.i"
+          :data-i="t.i"
+          :class="{ active: activeIndex === t.i, locked: locked && activeIndex === t.i }"
+        >
           {{ t.label }}
         </span>
       </div>
@@ -296,6 +319,9 @@ function onKey(event: KeyboardEvent, index: number) {
   transform: scaleY(1.16);
   z-index: 1;
 }
+.cell.locked {
+  box-shadow: 0 0 0 1.5px var(--focus);
+}
 .inspecting .cell:not(.active) {
   opacity: 0.38;
 }
@@ -317,7 +343,8 @@ function onKey(event: KeyboardEvent, index: number) {
 .ticks {
   display: grid;
   gap: 2.5px;
-  font-size: 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.25;
   color: var(--tertiary);
 }
 .ticks span {
@@ -327,6 +354,9 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .ticks span.active {
   color: var(--accent);
+}
+.ticks span.locked {
+  font-weight: 650;
 }
 @media (max-height: 740px) {
   .matrix-wrap { gap: 2px; min-height: 0; max-height: 132px; padding-top: 0; }

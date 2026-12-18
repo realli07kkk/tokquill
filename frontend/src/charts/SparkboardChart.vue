@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import {
   avgTokensPerEvent,
   bigEvents,
@@ -11,6 +11,7 @@ import {
   type ChartSlot,
 } from '../chart'
 import { number, tokensCompact, type Bucket } from '../data'
+import { estimateTextWidth } from './chartUi'
 
 const props = defineProps<{
   slots: ChartSlot[]
@@ -18,6 +19,8 @@ const props = defineProps<{
   hourly: boolean
   activeIndex?: number
   tabStop: number
+  locked?: boolean
+  action?: { date: string; label: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -25,23 +28,28 @@ const emit = defineEmits<{
   leave: []
   blur: []
   move: [payload: { event: KeyboardEvent; index: number }]
+  lock: [index: number]
+  unlock: []
+  drill: [date: string]
 }>()
 
 const uid = useId()
-const W = 320
-const H = 74
-const padL = 4
-const padR = 4
-const padT = 7
-const padB = 15
-const pW = W - padL - padR
-const pH = H - padT - padB
+// 坐标系随每条迷你轨道实际尺寸自适应，压缩高度下仍保持刻度实际像素大小。
+const size = ref({ w: 320, h: 74 })
+const W = computed(() => size.value.w)
+const H = computed(() => size.value.h)
+const padL = 5
+const padR = 5
+const padT = 4
+const padB = 16
+const pW = computed(() => Math.max(30, W.value - padL - padR))
+const pH = computed(() => Math.max(8, H.value - padT - padB))
 
 const model = computed(() => {
   const count = Math.max(1, props.slots.length)
-  const stepX = pW / count
+  const stepX = pW.value / count
   const xOf = (i: number) => padL + stepX * (i + 0.5)
-  const bw = Math.min(16, Math.max(3, stepX * 0.56))
+  const bw = Math.min(16, Math.max(2.5, stepX * 0.56))
 
   let sumTot = 0n
   let hasTot = false
@@ -91,27 +99,29 @@ const model = computed(() => {
   const ceilEv = niceCeilingBig(maxEv > 0n ? maxEv : 4n)
   const ceilAvg = niceCeilingBig(maxAvg > 0n ? maxAvg : 4n)
 
+  const plotH = pH.value
+  const baseY = padT + plotH
   const totBars = props.slots.map((s, i) => {
     const t = bigVal(s.bucket, 'total')
-    const h = t != null && t > 0n ? Math.max(2, normBig(t, ceilTot) * pH) : t === 0n ? 1.5 : 0
-    return { x: xOf(i) - bw / 2, y: padT + pH - h, w: bw, h, i }
+    const h = t != null && t > 0n ? Math.max(2, normBig(t, ceilTot) * plotH) : t === 0n ? 1.5 : 0
+    return { x: xOf(i) - bw / 2, y: baseY - h, w: bw, h, i }
   })
 
   const outPts = props.slots.map((s, i): [number, number] => [
     xOf(i),
-    padT + pH - normBig(bigVal(s.bucket, 'output'), ceilOut) * pH,
+    baseY - normBig(bigVal(s.bucket, 'output'), ceilOut) * plotH,
   ])
-  const outLine = count > 1 ? smoothPath(outPts, padT + pH, padT) : ''
+  const outLine = count > 1 ? smoothPath(outPts, baseY, padT) : ''
   const outArea =
-    count > 1 ? `${outLine} L${xOf(count - 1).toFixed(1)},${padT + pH} L${xOf(0).toFixed(1)},${padT + pH} Z` : ''
+    count > 1 ? `${outLine} L${xOf(count - 1).toFixed(1)},${baseY} L${xOf(0).toFixed(1)},${baseY} Z` : ''
 
   // 缓存命中率曲线（0..100%，低于 85% 标警示点）
   const yHit = (pct: number | null) =>
-    pct == null ? padT + pH : padT + pH - (Math.max(0, Math.min(100, pct)) / 100) * pH
+    pct == null ? baseY : baseY - (Math.max(0, Math.min(100, pct)) / 100) * plotH
   const hitPts = hitPcts.map((p, i): [number, number] => [xOf(i), yHit(p)])
-  const hitLine = count > 1 ? smoothPath(hitPts, padT + pH, padT) : ''
+  const hitLine = count > 1 ? smoothPath(hitPts, baseY, padT) : ''
   const hitArea =
-    count > 1 ? `${hitLine} L${xOf(count - 1).toFixed(1)},${padT + pH} L${xOf(0).toFixed(1)},${padT + pH} Z` : ''
+    count > 1 ? `${hitLine} L${xOf(count - 1).toFixed(1)},${baseY} L${xOf(0).toFixed(1)},${baseY} Z` : ''
   const y90 = yHit(90)
   const lowHits = hitPcts
     .map((p, i) => (p != null && p < 85 ? { cx: hitPts[i][0], cy: hitPts[i][1], i } : null))
@@ -119,24 +129,42 @@ const model = computed(() => {
 
   const evBars = props.slots.map((s, i) => {
     const ev = bigEvents(s.bucket)
-    const h = ev > 0n ? Math.max(2, normBig(ev, ceilEv) * pH) : 0
-    return { x: xOf(i) - bw / 2, y: padT + pH - h, w: bw, h, i }
+    const h = ev > 0n ? Math.max(2, normBig(ev, ceilEv) * plotH) : 0
+    return { x: xOf(i) - bw / 2, y: baseY - h, w: bw, h, i }
   })
-  const avgPts = perReq.map((a, i): [number, number] => [xOf(i), padT + pH - normBig(a, ceilAvg) * pH])
-  const avgLine = count > 1 && maxAvg > 0n ? smoothPath(avgPts, padT + pH, padT) : ''
+  const avgPts = perReq.map((a, i): [number, number] => [xOf(i), baseY - normBig(a, ceilAvg) * plotH])
+  const avgLine = count > 1 && maxAvg > 0n ? smoothPath(avgPts, baseY, padT) : ''
 
-  const axisLabels = props.slots
-    .map((s, i) =>
-      i === 0 || i === Math.floor(count / 2) || i === count - 1
-        ? {
-            i,
-            x: xOf(i),
-            label: s.label,
-            anchor: i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle',
-          }
-        : null,
-    )
-    .filter((x): x is { i: number; x: number; label: string; anchor: string } => x != null)
+  const axisLabels: { i: number; x: number; label: string; anchor: string }[] = []
+  if (count === 1) {
+    axisLabels.push({ i: 0, x: xOf(0), label: props.slots[0].label, anchor: 'middle' })
+  } else {
+    const last = count - 1
+    const first = { i: 0, x: xOf(0), label: props.slots[0].label, anchor: 'start' }
+    const final = { i: last, x: xOf(last), label: props.slots[last].label, anchor: 'end' }
+    const firstW = estimateTextWidth(first.label, 11)
+    const finalW = estimateTextWidth(final.label, 11)
+    if (final.x - finalW - (first.x + firstW) >= 8) {
+      axisLabels.push(first, final)
+      const midI = Math.floor(count / 2)
+      if (midI > 0 && midI < last) {
+        const mid = {
+          i: midI,
+          x: xOf(midI),
+          label: props.slots[midI].label,
+          anchor: 'middle',
+        }
+        const midW = estimateTextWidth(mid.label, 11)
+        const firstEnd = first.x + firstW
+        const finalStart = final.x - finalW
+        if (mid.x - midW / 2 >= firstEnd + 8 && finalStart >= mid.x + midW / 2 + 8) {
+          axisLabels.splice(1, 0, mid)
+        }
+      }
+    } else {
+      axisLabels.push(final)
+    }
+  }
 
   const avgHitText =
     sumInTot > 0n ? (Number((sumRead * 1000n) / sumInTot) / 10).toFixed(1) + '%' : '—'
@@ -222,7 +250,44 @@ const cursorStyle = computed(() =>
   cursorX.value != null ? { transform: `translateX(${cursorX.value}px)` } : undefined,
 )
 
+const sparkEl = ref<SVGSVGElement>()
+function syncSize(width?: number, height?: number) {
+  if (width == null || height == null) {
+    const rect = sparkEl.value?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return
+    width = rect.width
+    height = rect.height
+  }
+  const w = Math.round(width)
+  const h = Math.round(height)
+  if (w > 0 && h > 0 && (w !== size.value.w || h !== size.value.h)) size.value = { w, h }
+}
+let sparkResize: ResizeObserver | null = null
+onMounted(() => {
+  const el = sparkEl.value
+  if (!el) return
+  syncSize()
+  sparkResize = new ResizeObserver((entries) => {
+    const box = entries[0]?.contentRect
+    if (box) syncSize(box.width, box.height)
+  })
+  sparkResize.observe(el)
+})
+onActivated(() => syncSize())
+onUnmounted(() => {
+  sparkResize?.disconnect()
+  sparkResize = null
+})
+
+function toggleLock() {
+  const idx = props.activeIndex
+  if (idx == null || !props.slots[idx]) return
+  if (props.locked) emit('unlock')
+  else emit('lock', idx)
+}
+
 function onZoneOver(event: MouseEvent) {
+  if (props.locked) return
   const target = event.target as Element | null
   const raw = target?.getAttribute('data-i')
   if (raw == null) return
@@ -243,15 +308,39 @@ function onKey(event: KeyboardEvent, index: number) {
 <template>
   <div
     class="spark-wrap"
+    :class="{ locked }"
     role="group"
     :aria-label="hourly ? '分时四轨联动仪表，左右方向键切换时段' : '每日四轨联动仪表，左右方向键切换日期'"
     @mouseleave="emit('leave')"
   >
     <div class="focus-strip">
-      <span v-if="activeIndex != null && slots[activeIndex]" class="focus-badge">
+      <span v-if="activeIndex != null && slots[activeIndex]" class="focus-badge" :class="{ locked }">
         {{ slots[activeIndex].title }}
       </span>
       <span v-else class="muted">悬停或方向键扫描 4 条联动轨道</span>
+      <div v-if="activeIndex != null && slots[activeIndex]" class="strip-actions">
+        <button
+          type="button"
+          class="strip-btn lock-btn"
+          :class="{ on: locked }"
+          :aria-pressed="locked"
+          :data-action="locked ? 'close-lock' : undefined"
+          :title="locked ? '解锁当前点（Esc）' : '锁定当前点'"
+          @click="toggleLock"
+        >
+          {{ locked ? '解锁' : '锁定' }}
+        </button>
+        <button
+          v-if="locked && action"
+          type="button"
+          class="strip-btn drill-btn"
+          data-action="drill-day"
+          :data-date="action.date"
+          @click="emit('drill', action.date)"
+        >
+          {{ action.label }}
+        </button>
+      </div>
     </div>
 
     <div class="grid" @mouseover="onZoneOver">
@@ -261,7 +350,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <span class="p-name"><i style="background:var(--focus)"></i>总 Token</span>
           <span class="p-val"><b>{{ readout.totVal }}</b><em>{{ readout.totSub }}</em></span>
         </div>
-        <svg class="mini-svg" :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="xMidYMid meet">
+        <svg ref="sparkEl" class="mini-svg" :viewBox="`0 0 ${W} ${H}`" preserveAspectRatio="xMidYMid meet">
           <defs>
             <linearGradient :id="`sp-blue-${uid}`" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="var(--input-light)" />
@@ -288,7 +377,8 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="a in model.axisLabels"
             :key="'a1-' + a.i"
             :x="a.x"
-            :y="H - 2"
+            :y="H - 3"
+            :data-i="a.i"
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
@@ -333,7 +423,8 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="a in model.axisLabels"
             :key="'a2-' + a.i"
             :x="a.x"
-            :y="H - 2"
+            :y="H - 3"
+            :data-i="a.i"
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
@@ -383,7 +474,8 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="a in model.axisLabels"
             :key="'a3-' + a.i"
             :x="a.x"
-            :y="H - 2"
+            :y="H - 3"
+            :data-i="a.i"
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
@@ -429,7 +521,8 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="a in model.axisLabels"
             :key="'a4-' + a.i"
             :x="a.x"
-            :y="H - 2"
+            :y="H - 3"
+            :data-i="a.i"
             :text-anchor="a.anchor"
             class="ax"
           >{{ a.label }}</text>
@@ -462,9 +555,16 @@ function onKey(event: KeyboardEvent, index: number) {
 .focus-strip {
   display: flex;
   align-items: center;
-  height: 20px;
+  gap: 6px;
+  height: 22px;
   font-size: 0.6875rem;
   contain: layout style;
+}
+.focus-strip .muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .focus-badge {
   background: var(--selection);
@@ -472,6 +572,48 @@ function onKey(event: KeyboardEvent, index: number) {
   font-weight: 600;
   padding: 1px 8px;
   border-radius: var(--pill);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.focus-badge.locked {
+  box-shadow: inset 0 0 0 1px var(--highlight);
+}
+.strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex: none;
+}
+.strip-btn {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.6875rem;
+  line-height: 1;
+  flex: none;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.strip-btn:where(:enabled:hover) {
+  background: var(--hover);
+  color: var(--text);
+}
+.lock-btn.on,
+.drill-btn {
+  border-color: transparent;
+  background: var(--selection);
+  color: var(--accent);
+  font-weight: 600;
+}
+.lock-btn.on:where(:enabled:hover),
+.drill-btn:where(:enabled:hover) {
+  background: var(--highlight);
+  color: var(--accent);
 }
 .grid {
   display: grid;
@@ -531,9 +673,8 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .mini-svg {
   width: 100%;
-  height: auto;
-  flex: 1;
-  min-height: 46px;
+  height: 64px;
+  flex: none;
   stroke-width: initial;
   overflow: visible;
 }
@@ -559,7 +700,7 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .ax {
   fill: var(--tertiary);
-  font-size: 8.5px;
+  font-size: 11px;
 }
 .cursor {
   stroke: var(--accent);
@@ -578,10 +719,13 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 @media (max-height: 740px) {
   .spark-wrap { gap: 2px; }
-  .focus-strip { height: 14px; font-size: 0.625rem; }
+  .focus-strip { height: 18px; gap: 4px; font-size: 0.6875rem; }
+  .focus-badge { padding: 0 6px; }
+  .strip-actions { gap: 4px; }
+  .strip-btn { height: 17px; padding: 0 6px; }
   .grid { gap: 3px; }
   .panel { padding: 2px 6px 1px; }
   .p-head { margin-bottom: 0; }
-  .mini-svg { min-height: 0; height: 28px; max-height: 28px; }
+  .mini-svg { height: 36px; }
 }
 </style>

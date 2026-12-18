@@ -6,12 +6,12 @@ import {
   log10Big,
   niceCeilingBig,
   normBig,
-  shouldShowTick,
   smoothPath,
   svgMeetClientX,
   type ChartSlot,
 } from '../chart'
 import { tokensCompact, type Bucket } from '../data'
+import { estimateTextWidth, pickTickIndices } from './chartUi'
 
 const props = defineProps<{
   slots: ChartSlot[]
@@ -19,6 +19,7 @@ const props = defineProps<{
   hourly: boolean
   activeIndex?: number
   tabStop: number
+  locked?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,20 +34,19 @@ const mode = ref<StreamMode>('linear')
 const showCum = ref(true)
 const uid = useId()
 
-const W = 680
-const H = 216
-const padL = 48
-const padR = 46
-const padT = 14
-const padB = 38
-const plotW = W - padL - padR
-const plotH = H - padT - padB
-const rugY = padT + plotH + 6
-const rugH = 11
+// 坐标系随容器自适应，压缩高度下仍保持刻度实际像素大小。
+const size = ref({ w: 680, h: 216 })
+const W = computed(() => size.value.w)
+const H = computed(() => size.value.h)
+const compact = computed(() => H.value < 150)
+const padT = computed(() => (compact.value ? 8 : 14))
+const padB = computed(() => (compact.value ? 32 : 38))
+const plotH = computed(() => Math.max(36, H.value - padT.value - padB.value))
+const rugY = computed(() => padT.value + plotH.value + (compact.value ? 4 : 6))
+const rugH = computed(() => (compact.value ? 9 : 11))
 
 const computedData = computed(() => {
   const count = props.slots.length
-  const xOf = (i: number) => (count <= 1 ? padL + plotW / 2 : padL + (i / (count - 1)) * plotW)
 
   let maxTotal = 0n
   let maxEvents = 0n
@@ -64,23 +64,47 @@ const computedData = computed(() => {
 
   const ceilTotal = niceCeilingBig(maxTotal > 0n ? maxTotal : 4n)
   const ceilCum = niceCeilingBig(cum > 0n ? cum : 4n)
+  const cumTotalText = cum > 0n ? tokensCompact(String(cum)) : '0'
+  const baseY = padT.value + plotH.value
+
+  let yTicks: { y: number; label: string }[] = []
+  if (mode.value === 'linear') {
+    yTicks = [1, 0.5, 0].map((g) => ({
+      y: padT.value + plotH.value * (1 - g),
+      label: g === 0 ? '0' : tokensCompact(String(g === 1 ? ceilTotal : ceilTotal / 2n)),
+    }))
+  } else if (mode.value === 'log') {
+    const maxLogRaw = log10Big(maxTotal) ?? 4
+    const logMax = Math.max(4, Math.ceil(maxLogRaw))
+    const logMin = Math.max(0, logMax - 5)
+    const span = Math.max(1, logMax - logMin)
+    for (let p = logMin; p <= logMax; p += Math.max(1, Math.floor(span / 2))) {
+      yTicks.push({
+        y: baseY - ((p - logMin) / span) * plotH.value,
+        label: tokensCompact(String(10n ** BigInt(p))),
+      })
+    }
+  } else {
+    yTicks = [1, 0.5, 0].map((g) => ({
+      y: baseY - g * plotH.value,
+      label: `${g * 100}%`,
+    }))
+  }
+
+  const widestY = yTicks.reduce((m, tick) => Math.max(m, estimateTextWidth(tick.label, 11.5)), 0)
+  const padL = Math.max(34, Math.ceil(widestY) + 12)
+  const padR = Math.max(24, Math.ceil(estimateTextWidth(cumTotalText, 11)) + 14)
+  const plotW = Math.max(40, W.value - padL - padR)
+  const xOf = (i: number) => (count <= 1 ? padL + plotW / 2 : padL + (i / (count - 1)) * plotW)
   const stepX = plotW / Math.max(1, count)
   const rugW = Math.max(3, Math.min(14, stepX * 0.52))
 
-  let yTicks: { y: number; label: string }[] = []
   let layers: { area: string; line: string; stroke: string; fill: string; pts: [number, number][] }[] = []
-
   const closeArea = (line: string) =>
-    count <= 1
-      ? ''
-      : `${line} L${xOf(count - 1).toFixed(1)},${padT + plotH} L${xOf(0).toFixed(1)},${padT + plotH} Z`
+    count <= 1 ? '' : `${line} L${xOf(count - 1).toFixed(1)},${baseY} L${xOf(0).toFixed(1)},${baseY} Z`
 
   if (mode.value === 'linear') {
-    const yOf = (v: bigint | null) => padT + plotH - normBig(v, ceilTotal) * plotH
-    yTicks = [1, 0.5, 0].map((g) => ({
-      y: padT + plotH * (1 - g),
-      label: g === 0 ? '0' : tokensCompact(String(g === 1 ? ceilTotal : ceilTotal / 2n)),
-    }))
+    const yOf = (v: bigint | null) => baseY - normBig(v, ceilTotal) * plotH.value
     const totalPts = props.slots.map((s, i): [number, number] => [xOf(i), yOf(bigVal(s.bucket, 'total'))])
     const nonCachePts = props.slots.map((s, i): [number, number] => {
       const inp = bigVal(s.bucket, 'input') ?? 0n
@@ -90,9 +114,9 @@ const computedData = computed(() => {
     })
     const outPts = props.slots.map((s, i): [number, number] => [xOf(i), yOf(bigVal(s.bucket, 'output'))])
 
-    const lTotal = smoothPath(totalPts, padT + plotH, padT)
-    const lNonCache = smoothPath(nonCachePts, padT + plotH, padT)
-    const lOut = smoothPath(outPts, padT + plotH, padT)
+    const lTotal = smoothPath(totalPts, baseY, padT.value)
+    const lNonCache = smoothPath(nonCachePts, baseY, padT.value)
+    const lOut = smoothPath(outPts, baseY, padT.value)
     layers = [
       { area: closeArea(lTotal), line: lTotal, stroke: 'var(--read-bar)', fill: `url(#st-teal-${uid})`, pts: totalPts },
       { area: closeArea(lNonCache), line: lNonCache, stroke: 'var(--input-bar)', fill: `url(#st-blue-${uid})`, pts: nonCachePts },
@@ -105,15 +129,9 @@ const computedData = computed(() => {
     const span = Math.max(1, logMax - logMin)
     const yLog = (v: bigint | null) => {
       const lv = log10Big(v)
-      if (lv == null) return padT + plotH
+      if (lv == null) return baseY
       const clamped = Math.max(logMin, Math.min(logMax, lv))
-      return padT + plotH - ((clamped - logMin) / span) * plotH
-    }
-    for (let p = logMin; p <= logMax; p += Math.max(1, Math.floor(span / 2))) {
-      yTicks.push({
-        y: padT + plotH - ((p - logMin) / span) * plotH,
-        label: tokensCompact(String(10n ** BigInt(p))),
-      })
+      return baseY - ((clamped - logMin) / span) * plotH.value
     }
     const defs: { key: string; stroke: string; fill: string }[] = [
       { key: 'cache_read', stroke: 'var(--read-bar)', fill: `url(#st-teal-${uid})` },
@@ -122,13 +140,12 @@ const computedData = computed(() => {
     ]
     layers = defs.map((d) => {
       const pts = props.slots.map((s, i): [number, number] => [xOf(i), yLog(bigVal(s.bucket, d.key))])
-      const line = smoothPath(pts, padT + plotH, padT)
+      const line = smoothPath(pts, baseY, padT.value)
       return { area: closeArea(line), line, stroke: d.stroke, fill: d.fill, pts }
     })
   } else {
     // 100% 构成占比
-    const yP = (p: number) => padT + plotH - p * plotH
-    yTicks = [1, 0.5, 0].map((g) => ({ y: yP(g), label: `${g * 100}%` }))
+    const yP = (p: number) => baseY - p * plotH.value
     const topPts: [number, number][] = []
     const inPts: [number, number][] = []
     const readPts: [number, number][] = []
@@ -148,9 +165,9 @@ const computedData = computed(() => {
         readPts.push([xOf(i), yP(normBig(r, t))])
       }
     }
-    const lTop = smoothPath(topPts, padT + plotH, padT)
-    const lIn = smoothPath(inPts, padT + plotH, padT)
-    const lRead = smoothPath(readPts, padT + plotH, padT)
+    const lTop = smoothPath(topPts, baseY, padT.value)
+    const lIn = smoothPath(inPts, baseY, padT.value)
+    const lRead = smoothPath(readPts, baseY, padT.value)
     layers = [
       { area: closeArea(lTop), line: '', stroke: 'var(--write-bar)', fill: `url(#st-purp-${uid})`, pts: topPts },
       { area: closeArea(lIn), line: lIn, stroke: 'var(--input-bar)', fill: `url(#st-blue-${uid})`, pts: inPts },
@@ -158,13 +175,15 @@ const computedData = computed(() => {
     ]
   }
 
-  const cumPts = cumVals.map((v, i): [number, number] => [xOf(i), padT + plotH - normBig(v, ceilCum) * plotH])
-  const cumPath = count > 1 && cum > 0n ? smoothPath(cumPts, padT + plotH, padT) : ''
+  const cumPts = cumVals.map((v, i): [number, number] => [xOf(i), baseY - normBig(v, ceilCum) * plotH.value])
+  const cumPath = count > 1 && cum > 0n ? smoothPath(cumPts, baseY, padT.value) : ''
+  const tickW = Math.max(1, ...props.slots.map((slot) => estimateTextWidth(slot.label, 11.5)))
+  const tickSet = new Set(pickTickIndices(count, plotW, tickW, props.hourly))
 
   const zones = props.slots.map((slot, i) => {
     const cx = xOf(i)
     const left = i === 0 ? padL : (xOf(i - 1) + cx) / 2
-    const right = i === count - 1 ? W - padR : (cx + xOf(i + 1)) / 2
+    const right = i === count - 1 ? W.value - padR : (cx + xOf(i + 1)) / 2
     const ev = bigEvents(slot.bucket)
     const rugOp = ev > 0n ? 0.18 + normBig(ev, maxEvents > 0n ? maxEvents : 1n) * 0.82 : 0.06
     return {
@@ -174,11 +193,22 @@ const computedData = computed(() => {
       x: left,
       w: Math.max(4, right - left),
       rugOp,
-      showTick: shouldShowTick(i, count, props.hourly),
+      showTick: tickSet.has(i),
     }
   })
 
-  return { yTicks, layers, cumPts, cumPath, cumTotalText: cum > 0n ? tokensCompact(String(cum)) : '0', zones, rugW }
+  return {
+    yTicks,
+    layers,
+    cumPts,
+    cumPath,
+    cumTotalText,
+    zones,
+    rugW,
+    padL,
+    padR,
+    plotW,
+  }
 })
 
 const activeZone = computed(() =>
@@ -187,14 +217,31 @@ const activeZone = computed(() =>
 
 const svgEl = ref<SVGSVGElement>()
 let svgRect: DOMRect | null = null
-const svgResize = new ResizeObserver(() => {
+function syncSize(width?: number, height?: number) {
+  if (width == null || height == null) {
+    const rect = svgEl.value?.getBoundingClientRect()
+    if (!rect || rect.width <= 0 || rect.height <= 0) return
+    width = rect.width
+    height = rect.height
+  }
+  const w = Math.round(width)
+  const h = Math.round(height)
+  if (w > 0 && h > 0 && (w !== size.value.w || h !== size.value.h)) size.value = { w, h }
+}
+const svgResize = new ResizeObserver((entries) => {
   svgRect = null
+  const box = entries[0]?.contentRect
+  if (box) syncSize(box.width, box.height)
 })
 onMounted(() => {
-  if (svgEl.value) svgResize.observe(svgEl.value)
+  if (svgEl.value) {
+    syncSize()
+    svgResize.observe(svgEl.value)
+  }
 })
 onActivated(() => {
   svgRect = null
+  syncSize()
 })
 onDeactivated(() => {
   svgRect = null
@@ -211,10 +258,11 @@ function anchorXFor(index: number): number | undefined {
   const rect = svgRect ?? svgEl.value?.getBoundingClientRect() ?? null
   if (!rect) return undefined
   svgRect = rect
-  return svgMeetClientX(rect, W, H, z.cx)
+  return svgMeetClientX(rect, W.value, H.value, z.cx)
 }
 
 function onZoneOver(event: MouseEvent) {
+  if (props.locked) return
   const target = event.target as Element | null
   const raw = target?.getAttribute('data-i')
   if (raw == null) return
@@ -279,8 +327,8 @@ function onKey(event: KeyboardEvent, index: number) {
         <!-- 水平网格 -->
         <g aria-hidden="true">
           <template v-for="(t, i) in computedData.yTicks" :key="i">
-            <line :x1="padL" :y1="t.y" :x2="W - padR" :y2="t.y" class="grid-line" />
-            <text :x="padL - 7" :y="t.y + 3.5" text-anchor="end" class="axis-text">{{ t.label }}</text>
+            <line :x1="computedData.padL" :y1="t.y" :x2="W - computedData.padR" :y2="t.y" class="grid-line" />
+            <text :x="computedData.padL - 7" :y="t.y + 4" text-anchor="end" class="axis-text">{{ t.label }}</text>
           </template>
         </g>
 
@@ -317,8 +365,8 @@ function onKey(event: KeyboardEvent, index: number) {
             class="cum-end"
           />
           <text
-            :x="W - padR + 6"
-            :y="computedData.cumPts[computedData.cumPts.length - 1][1] + 3.5"
+            :x="W - computedData.padR + 6"
+            :y="computedData.cumPts[computedData.cumPts.length - 1][1] + 4"
             class="cum-label"
           >
             {{ computedData.cumTotalText }}
@@ -327,7 +375,7 @@ function onKey(event: KeyboardEvent, index: number) {
 
         <!-- 请求密度地毯 -->
         <g aria-hidden="true">
-          <text :x="padL - 7" :y="rugY + 8.5" text-anchor="end" class="rug-label">请求</text>
+          <text :x="computedData.padL - 7" :y="rugY + 9" text-anchor="end" class="rug-label">请求</text>
           <rect
             v-for="z in computedData.zones"
             :key="'r-' + z.slot.key"
@@ -348,12 +396,13 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="z in computedData.zones"
             v-show="z.showTick"
             :key="'x-' + z.slot.key"
-            v-memo="[z.cx, z.showTick, z.slot.label, activeIndex === z.i]"
+            v-memo="[z.cx, z.showTick, z.slot.label, activeIndex === z.i, locked]"
             :x="z.cx"
-            :y="H - 4"
+            :y="H - 5"
+            :data-i="z.i"
             text-anchor="middle"
             class="x-tick"
-            :class="{ active: activeIndex === z.i }"
+            :class="{ active: activeIndex === z.i, locked: locked && activeIndex === z.i }"
           >
             {{ z.slot.label }}
           </text>
@@ -367,6 +416,7 @@ function onKey(event: KeyboardEvent, index: number) {
             x2="0"
             :y2="rugY + rugH"
             class="beam"
+            :class="{ locked }"
             :style="activeZone ? { transform: `translateX(${activeZone.cx}px)` } : undefined"
           />
           <circle
@@ -480,10 +530,13 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .axis-text, .x-tick {
   fill: var(--tertiary);
-  font-size: 9.5px;
+  font-size: 11.5px;
 }
 .x-tick.active {
   fill: var(--accent);
+}
+.x-tick.locked {
+  font-weight: 650;
 }
 .cum-line {
   fill: none;
@@ -499,12 +552,12 @@ function onKey(event: KeyboardEvent, index: number) {
 }
 .cum-label {
   fill: var(--muted);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 .rug-label {
   fill: #e08b20;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 .rug-cell {
@@ -514,6 +567,10 @@ function onKey(event: KeyboardEvent, index: number) {
   stroke: var(--accent);
   stroke-width: 1.2;
   stroke-opacity: 0.7;
+}
+.beam.locked {
+  stroke-width: 1.6;
+  stroke-opacity: 0.95;
 }
 .focus-dot {
   stroke: var(--surface);
