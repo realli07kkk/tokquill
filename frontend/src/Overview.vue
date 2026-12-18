@@ -10,6 +10,7 @@ import {
   ratio,
   tokenParts,
   tzOffset,
+  unitSlotWidth,
   value,
   type Backend,
   type Bucket,
@@ -161,7 +162,7 @@ async function copyTotal() {
 const rowPalette = ['var(--m-0)', 'var(--m-1)', 'var(--m-2)', 'var(--m-3)', 'var(--m-4)', 'var(--m-5)']
 const groupRows = computed(() => {
   const summaryTotal = value(props.summary)
-  return [...props.summary.groups]
+  const rawRows = [...props.summary.groups]
     .sort((a, b) => {
       const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
       return diff === 0n ? 0 : diff > 0n ? 1 : -1
@@ -184,6 +185,7 @@ const groupRows = computed(() => {
             ...tokenParts(raw),
             tip: exactTip(raw),
             note: note(b, m),
+            unitSlot: '',
           }
         }),
         shareScale: pct / 100,
@@ -191,6 +193,13 @@ const groupRows = computed(() => {
           total == null || summaryTotal == null || summaryTotal === '0' ? '—' : pct.toFixed(1) + '%',
       }
     })
+  const slots = metricKeys.map((_, idx) =>
+    unitSlotWidth(rawRows.map((r) => r.cells[idx].unit)),
+  )
+  for (const row of rawRows) {
+    for (let i = 0; i < row.cells.length; i++) row.cells[i].unitSlot = slots[i]
+  }
+  return rawRows
 })
 function drill(event: MouseEvent, bucket: Bucket) {
   // 允许拖选数字后用系统菜单复制，松开鼠标时留在当前页。
@@ -578,7 +587,7 @@ onUnmounted(() => {
                 <th>输入合计</th>
                 <th>输出</th>
                 <th>总 Token</th>
-                <th>已知总量占比</th>
+                <th class="col-share-head">已知总量占比</th>
                 <th aria-label="查看明细"></th>
               </tr>
             </thead>
@@ -600,17 +609,26 @@ onUnmounted(() => {
                   </button>
                 </td>
                 <td class="cell-requests">
-                  <b class="num-main">{{ row.events }}</b
-                  ><span class="num-unit">{{ ' 次' }}</span>
+                  <span class="num-line">
+                    <b class="num-main">{{ row.events }}</b
+                    ><span class="num-unit">次</span>
+                  </span>
                 </td>
                 <td
                   v-for="cell in row.cells"
                   :key="cell.key"
+                  class="cell-metric"
                   :class="{ sum: cell.key === 'total' }"
                   :title="cell.tip"
                 >
-                  <b class="num-main">{{ cell.value }}</b
-                  ><span v-if="cell.unit" class="num-unit">{{ ' ' + cell.unit }}</span>
+                  <span class="num-line">
+                    <b class="num-main">{{ cell.value }}</b
+                    ><span
+                      v-if="cell.unitSlot"
+                      class="num-unit unit-slot"
+                      :style="{ width: cell.unitSlot }"
+                    >{{ cell.unit }}</span>
+                  </span>
                   <span v-if="cell.note" class="quality">{{ cell.note }}</span>
                 </td>
                 <td class="cell-share">
@@ -910,28 +928,28 @@ table {
   border-spacing: 0;
 }
 col.col-requests {
-  width: 64px;
+  width: 84px;
 }
-col.col-input {
-  width: 112px;
-}
-col.col-output {
-  width: 78px;
-}
+col.col-input,
+col.col-output,
 col.col-total {
-  width: 112px;
+  width: 104px;
 }
 col.col-share {
-  width: 136px;
+  width: 144px;
 }
 col.col-chevron {
   width: 24px;
 }
 th,
 td {
-  padding-inline: 6px;
+  padding-inline: 8px;
   text-align: right;
   vertical-align: middle;
+}
+th.col-share-head,
+td.cell-share {
+  padding-left: 16px;
 }
 th:first-child,
 td:first-child {
@@ -940,7 +958,29 @@ td:first-child {
 }
 th:last-child,
 td:last-child {
+  padding-left: 2px;
   padding-right: 0;
+}
+@media (min-width: 1120px) {
+  th,
+  td {
+    padding-inline: 12px;
+  }
+  col.col-requests {
+    width: 96px;
+  }
+  col.col-input,
+  col.col-output,
+  col.col-total {
+    width: 120px;
+  }
+  col.col-share {
+    width: 168px;
+  }
+  th.col-share-head,
+  td.cell-share {
+    padding-left: 22px;
+  }
 }
 th {
   font-size: var(--caption);
@@ -1002,6 +1042,20 @@ tr:hover svg {
   color: var(--accent);
   text-decoration: none;
 }
+.num-line {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.unit-slot {
+  display: inline-block;
+  flex: none;
+  text-align: left;
+  white-space: nowrap;
+}
 td .num-main {
   font-weight: 550;
   color: var(--text);
@@ -1056,6 +1110,7 @@ td .quality {
   color: var(--text);
 }
 .chev svg {
+  margin-left: auto;
   width: 15px;
   height: 15px;
   color: var(--tertiary);

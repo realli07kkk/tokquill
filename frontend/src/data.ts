@@ -184,6 +184,17 @@ export function tokenParts(raw?: string | null): TokenDisplay {
   }
 }
 
+// 为同列带中文量级单位的数值计算统一单位槽位宽度，使主数字右缘与单位左缘垂直对齐。
+export function unitSlotWidth(units: Iterable<string>): string {
+  let maxLen = 0
+  for (const unit of units) {
+    const len = Array.from(unit.trim()).length
+    if (len > maxLen) maxLen = len
+  }
+  if (maxLen === 0) return ''
+  return `${maxLen + 0.05}em`
+}
+
 export function displayWidth(text: string) {
   let width = 0
   for (const ch of text) width += ch.charCodeAt(0) > 0x7f ? 13 : 8
