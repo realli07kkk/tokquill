@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Calendar, ChevronRight, Cpu, Flame, FolderKanban } from '@lucide/vue'
+import { Activity, ChevronRight, Cpu, Flame, TrendingUp } from '@lucide/vue'
 import {
   heatmapGrid,
   historyRecords,
   note,
   number,
-  project,
   ratio,
   tokens,
+  tokensCompact,
   value,
   type Bucket,
   type Summary,
 } from './data'
+import {
+  activeStreaks,
+  compareBucketTotal,
+  dailyAverage,
+  isActiveDay,
+  rankProjects,
+} from './historyInsights'
 import Segments from './Segments.vue'
 import HistoryHeatmap from './HistoryHeatmap.vue'
 
@@ -25,22 +32,29 @@ const props = defineProps<{
   start: string
   end: string
 }>()
-const pathParts = (dir: string) => dir.match(/[^/\\]*[/\\]|[^/\\]+$/g) ?? [dir]
 const emit = defineEmits<{
   drillDay: [date: string]
   drillProject: [key: string | null]
   drillModel: [key: string | null]
+  drillMonth: [month: string]
 }>()
 
 const records = computed(() => historyRecords(props.days, props.projects, props.models))
 const grid = computed(() => heatmapGrid(props.days, props.start, props.end))
+
 const dayOrder = ref<'date' | 'total'>('date')
 const dayOrderOptions = [
   { value: 'date' as const, label: '按日期' },
   { value: 'total' as const, label: '按用量' },
 ]
+const selectedDate = ref<string | null>(null)
 
 const exactTip = (v?: string | null) => (v == null ? undefined : number(v) + ' token')
+const cardTokens = (v?: string | null) => {
+  if (v == null) return '—'
+  const text = tokens(v)
+  return text === '—' || text.endsWith(' token') ? text : text + ' token'
+}
 const shareText = (b: Bucket | null) => {
   if (!b) return ''
   const v = value(b)
@@ -52,76 +66,141 @@ const modelLabel = (key: string | null) => key ?? '未知模型'
 
 const metricKeys = ['input_total', 'output', 'total'] as const
 
-const recordView = computed(() => {
+const streakView = computed(() => {
+  const s = activeStreaks(props.days, props.end)
+  const range =
+    s.longestStart && s.longestEnd
+      ? s.longestStart === s.longestEnd
+        ? s.longestStart
+        : `${s.longestStart} – ${s.longestEnd}`
+      : undefined
+  const currentRange =
+    s.currentStart && s.currentEnd
+      ? s.currentStart === s.currentEnd
+        ? s.currentStart
+        : `${s.currentStart} – ${s.currentEnd}`
+      : undefined
+  return {
+    value: `最长连续 ${s.longest} 天`,
+    sub: `当前连续 ${s.current} 天 · 共 ${s.activeDays} 个活跃日`,
+    range,
+    currentRange,
+  }
+})
+
+const averageView = computed(() => {
+  const a = dailyAverage(props.days)
+  const valueText =
+    a.average == null ? '—' : (a.lowerBound ? '≥ ' : '') + cardTokens(a.average.toString())
+  const exact =
+    a.average == null
+      ? undefined
+      : `${a.lowerBound ? '已知小计下限：' : '已知合计：'}${number(a.knownSum.toString())} token ÷ ${a.activeDays} 个活跃日`
+  let sub = a.activeDays ? `按 ${a.activeDays} 个活跃日计算` : '所选范围内暂无活跃日'
+  let noteText = ''
+  if (a.quality === 'Partial') {
+    sub = `已知小计覆盖 ${a.knownDays}/${a.activeDays} 个活跃日`
+    const parts: string[] = []
+    if (a.partialDays) parts.push(`${a.partialDays} 日仅已知小计`)
+    if (a.unknownDays) parts.push(`${a.unknownDays} 日未知`)
+    noteText = parts.join(' · ')
+  } else if (a.quality === 'Unknown') {
+    sub = `${a.unknownDays} 个活跃日用量未知`
+    noteText = '暂无已知总量，不估算日均'
+  }
+  return { value: valueText, exact, sub, note: noteText }
+})
+
+const peakView = computed(() => {
   const r = records.value
   const maxDayVal = value(r.maxDay ?? undefined)
-  const maxProjVal = value(r.maxProject ?? undefined)
-  const maxModelVal = value(r.maxModel ?? undefined)
-  const projPath = r.maxProject ? props.projectPaths[r.maxProject.key ?? ''] : ''
+  const maxReq = r.maxDailyRequests
+  const maxDayKey = r.maxDay?.key ?? null
+  const reqKey = maxReq?.key ?? null
+  const actionKey = maxDayKey ?? reqKey
   return {
-    maxDayKey: r.maxDay?.key ?? undefined,
-    maxDayTokens: r.maxDay ? tokens(maxDayVal) : '—',
-    maxDayTip: exactTip(maxDayVal),
-    maxDaySub: r.maxDay
-      ? `${tokens(maxDayVal)} · ${number(r.maxDay.event_count)} 次请求`
-      : '所选范围内暂无记录',
-    maxDayNote: r.maxDay ? note(r.maxDay) : '',
-    maxReqSub: r.maxDailyRequests
-      ? `单日最多请求 ${number(r.maxDailyRequests.event_count)} 次 · ${r.maxDailyRequests.key}`
-      : '所选范围内暂无记录',
-    hasMaxProject: Boolean(r.maxProject),
-    maxProjectKey: r.maxProject?.key ?? null,
-    maxProjectPath: projPath,
-    maxProjectParts: projPath ? pathParts(projPath) : [],
-    maxProjectTitle: r.maxProject ? project(r.maxProject.key, props.projectPaths) : undefined,
-    maxProjectLabel: r.maxProject ? project(r.maxProject.key, props.projectPaths) : '—',
-    maxProjectTip: exactTip(maxProjVal),
-    maxProjectSub: r.maxProject ? tokens(maxProjVal) + shareText(r.maxProject) : '所选范围内暂无记录',
-    maxProjectNote: r.maxProject ? note(r.maxProject) : '',
-    hasMaxModel: Boolean(r.maxModel),
-    maxModelKey: r.maxModel?.key ?? null,
-    maxModelTitle: r.maxModel?.key ?? undefined,
-    maxModelLabel: r.maxModel ? modelLabel(r.maxModel.key) : '—',
-    maxModelTip: exactTip(maxModelVal),
-    maxModelSub: r.maxModel ? tokens(maxModelVal) + shareText(r.maxModel) : '所选范围内暂无记录',
-    maxModelNote: r.maxModel ? note(r.maxModel) : '',
+    hasPeak: Boolean(actionKey),
+    actionKey,
+    tokens: r.maxDay ? cardTokens(maxDayVal) : '—',
+    tip: exactTip(maxDayVal),
+    sub: r.maxDay
+      ? `峰值日 ${r.maxDay.key} · ${number(r.maxDay.event_count)} 次请求`
+      : maxReq
+        ? '峰值日总量未知'
+        : '所选范围内暂无记录',
+    reqSub: maxReq ? `单日最多请求 ${number(maxReq.event_count)} 次 · ${maxReq.key ?? '—'}` : '',
+    note: r.maxDay ? note(r.maxDay) : '',
   }
+})
+
+const modelView = computed(() => {
+  const r = records.value
+  const maxModelVal = value(r.maxModel ?? undefined)
+  return {
+    has: Boolean(r.maxModel),
+    key: r.maxModel?.key ?? null,
+    label: r.maxModel ? modelLabel(r.maxModel.key) : '—',
+    title: r.maxModel?.key ?? undefined,
+    sub: r.maxModel ? `${cardTokens(maxModelVal)}${shareText(r.maxModel)}` : '所选范围内暂无记录',
+    tip: exactTip(maxModelVal),
+    note: r.maxModel ? note(r.maxModel) : '',
+  }
+})
+
+const projectRows = computed(() => {
+  const summaryTotal = value(props.summary)
+  return rankProjects(props.projects, props.projectPaths).map((row) => {
+    const total = row.total == null ? null : row.total.toString()
+    const pct = ratio(total, summaryTotal)
+    return {
+      id: row.id,
+      key: row.key,
+      label: row.label,
+      title: row.title,
+      parts: row.parts,
+      events: number(row.bucket.event_count),
+      valueText: tokensCompact(total),
+      tip: exactTip(total),
+      note: note(row.bucket),
+      shareScale: Math.max(0, Math.min(1, pct / 100)),
+      shareLabel:
+        total == null || summaryTotal == null || summaryTotal === '0'
+          ? '—'
+          : pct.toFixed(1) + '%',
+    }
+  })
 })
 
 const modelRows = computed(() => {
   const summaryTotal = value(props.summary)
-  return [...props.models]
-    .sort((a, b) => {
-      const diff = BigInt(value(b) ?? '0') - BigInt(value(a) ?? '0')
-      if (diff !== 0n) return diff > 0n ? 1 : -1
-      const evDiff = BigInt(b.event_count) - BigInt(a.event_count)
-      return evDiff === 0n ? 0 : evDiff > 0n ? 1 : -1
-    })
-    .map((b) => {
-      const total = value(b)
-      const pct = ratio(total, summaryTotal)
-      return {
-        bucket: b,
-        id: b.key ?? '~',
-        label: modelLabel(b.key),
-        events: number(b.event_count),
-        cells: metricKeys.map((m) => ({
-          key: m,
-          text: tokens(value(b, m)),
-          tip: exactTip(value(b, m)),
-          note: note(b, m),
-        })),
-        shareScale: pct / 100,
-        shareLabel:
-          total == null || summaryTotal == null || summaryTotal === '0' ? '—' : pct.toFixed(1) + '%',
-      }
-    })
+  return [...props.models].sort(compareBucketTotal).map((b) => {
+    const total = value(b)
+    const pct = ratio(total, summaryTotal)
+    return {
+      bucket: b,
+      id: b.key ?? '~',
+      label: modelLabel(b.key),
+      events: number(b.event_count),
+      cells: metricKeys.map((m) => ({
+        key: m,
+        text: tokensCompact(value(b, m)),
+        tip: exactTip(value(b, m)),
+        note: note(b, m),
+      })),
+      shareScale: Math.max(0, Math.min(1, pct / 100)),
+      shareLabel:
+        total == null || summaryTotal == null || summaryTotal === '0'
+          ? '—'
+          : pct.toFixed(1) + '%',
+    }
+  })
 })
 
 const peakTotal = computed(() => value(records.value.maxDay ?? undefined))
 
 const dayRows = computed(() => {
   const peak = peakTotal.value
+  const selected = selectedDate.value
   const list = props.days.filter((b) => b.key != null)
   return [...list]
     .sort((a, b) => {
@@ -145,22 +224,33 @@ const dayRows = computed(() => {
         events: number(b.event_count),
         cells: metricKeys.map((m) => ({
           key: m,
-          text: tokens(value(b, m)),
+          text: tokensCompact(value(b, m)),
           tip: exactTip(value(b, m)),
           note: note(b, m),
         })),
-        shareScale: pct / 100,
+        shareScale: Math.max(0, Math.min(1, pct / 100)),
         shareLabel: total == null || peak == null || peak === '0' ? '—' : pct.toFixed(0) + '%',
+        selected: b.key === selected,
       }
     })
 })
 
 const dayLimit = 90
+const projectLimit = 8
 const showAllDays = ref(false)
+const showAllProjects = ref(false)
 watch(
   () => [props.start, props.end, dayOrder.value],
   () => {
     showAllDays.value = false
+    showAllProjects.value = false
+  },
+)
+watch(
+  () => props.days,
+  (days) => {
+    const date = selectedDate.value
+    if (date && !days.some((b) => b.key === date && isActiveDay(b))) selectedDate.value = null
   },
 )
 const visibleDays = computed(() =>
@@ -168,94 +258,149 @@ const visibleDays = computed(() =>
     ? dayRows.value
     : dayRows.value.slice(0, dayLimit),
 )
+const visibleProjects = computed(() =>
+  showAllProjects.value || projectRows.value.length <= projectLimit
+    ? projectRows.value
+    : projectRows.value.slice(0, projectLimit),
+)
+watch([selectedDate, dayOrder, () => props.days], () => {
+  const date = selectedDate.value
+  if (!date || showAllDays.value) return
+  const index = dayRows.value.findIndex((row) => row.key === date)
+  if (index >= dayLimit) showAllDays.value = true
+})
+
+function selectDate(date: string | null) {
+  selectedDate.value = date
+}
+function openDay(date: string) {
+  selectedDate.value = date
+  emit('drillDay', date)
+}
 </script>
 
 <template>
   <div class="history-stats">
-    <section class="records" aria-label="最多的统计">
+    <section class="records" aria-label="历史统计摘要">
+      <div class="card record record-static" data-card="active-days">
+        <div class="record-head">
+          <span><Activity />活跃天数</span>
+          <span class="record-right"><span class="record-tag">连续活跃</span></span>
+        </div>
+        <strong class="record-value" :title="streakView.range">{{ streakView.value }}</strong>
+        <div class="record-sub" :title="streakView.currentRange">{{ streakView.sub }}</div>
+      </div>
+
+      <div class="card record record-static" data-card="daily-average">
+        <div class="record-head">
+          <span><TrendingUp />日均用量</span>
+          <span class="record-right"><span class="record-tag">仅活跃日</span></span>
+        </div>
+        <strong class="record-value selectable" :title="averageView.exact">
+          {{ averageView.value }}
+        </strong>
+        <div class="record-sub">{{ averageView.sub }}</div>
+        <span v-if="averageView.note" class="quality">{{ averageView.note }}</span>
+      </div>
+
       <button
         type="button"
         class="card record"
-        :disabled="!recordView.maxDayKey"
-        @click="recordView.maxDayKey && emit('drillDay', recordView.maxDayKey)"
+        data-card="peak-day"
+        :disabled="!peakView.hasPeak"
+        @click="peakView.actionKey && openDay(peakView.actionKey)"
       >
         <div class="record-head">
-          <span><Calendar />哪一天花得最多</span>
-          <ChevronRight v-if="recordView.maxDayKey" class="arrow" />
+          <span><Flame />单日峰值</span>
+          <span class="record-right">
+            <ChevronRight v-if="peakView.hasPeak" class="arrow" />
+          </span>
         </div>
-        <strong class="record-value selectable">{{ recordView.maxDayKey ?? '—' }}</strong>
-        <div class="record-sub" :title="recordView.maxDayTip">{{ recordView.maxDaySub }}</div>
-        <span v-if="recordView.maxDayNote" class="quality">{{ recordView.maxDayNote }}</span>
+        <strong class="record-value selectable" :title="peakView.tip">{{ peakView.tokens }}</strong>
+        <div class="record-sub">{{ peakView.sub }}</div>
+        <div v-if="peakView.reqSub" class="record-sub">{{ peakView.reqSub }}</div>
+        <span v-if="peakView.note" class="quality">{{ peakView.note }}</span>
       </button>
 
       <button
         type="button"
         class="card record"
-        :disabled="!recordView.hasMaxProject"
-        @click="recordView.hasMaxProject && emit('drillProject', recordView.maxProjectKey)"
+        data-card="top-model"
+        :disabled="!modelView.has"
+        @click="modelView.has && emit('drillModel', modelView.key)"
       >
         <div class="record-head">
-          <span><FolderKanban />哪个项目花得最多</span>
-          <ChevronRight v-if="recordView.hasMaxProject" class="arrow" />
+          <span><Cpu />最常用模型</span>
+          <span class="record-right">
+            <span class="record-tag">按最高 Token</span>
+            <ChevronRight v-if="modelView.has" class="arrow" />
+          </span>
         </div>
-        <strong
-          class="record-value selectable"
-          :class="{ 'record-path': Boolean(recordView.maxProjectPath) }"
-          :title="recordView.maxProjectTitle"
-        >
-          <template v-if="recordView.maxProjectPath">
-            <template v-for="(part, i) in recordView.maxProjectParts" :key="i">{{ part }}<wbr /></template>
-          </template>
-          <template v-else>{{ recordView.maxProjectLabel }}</template>
+        <strong class="record-value selectable truncate" :title="modelView.title">
+          {{ modelView.label }}
         </strong>
-        <div class="record-sub" :title="recordView.maxProjectTip">{{ recordView.maxProjectSub }}</div>
-        <span v-if="recordView.maxProjectNote" class="quality">{{ recordView.maxProjectNote }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="card record"
-        :disabled="!recordView.maxDayKey"
-        @click="recordView.maxDayKey && emit('drillDay', recordView.maxDayKey)"
-      >
-        <div class="record-head">
-          <span><Flame />单日最多</span>
-          <ChevronRight v-if="recordView.maxDayKey" class="arrow" />
-        </div>
-        <strong class="record-value selectable" :title="recordView.maxDayTip">
-          {{ recordView.maxDayTokens }}
-        </strong>
-        <div class="record-sub">{{ recordView.maxReqSub }}</div>
-        <span v-if="recordView.maxDayNote" class="quality">{{ recordView.maxDayNote }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="card record"
-        :disabled="!recordView.hasMaxModel"
-        @click="recordView.hasMaxModel && emit('drillModel', recordView.maxModelKey)"
-      >
-        <div class="record-head">
-          <span><Cpu />单模型最多</span>
-          <ChevronRight v-if="recordView.hasMaxModel" class="arrow" />
-        </div>
-        <strong
-          class="record-value selectable truncate"
-          :title="recordView.maxModelTitle"
-        >
-          {{ recordView.maxModelLabel }}
-        </strong>
-        <div class="record-sub" :title="recordView.maxModelTip">{{ recordView.maxModelSub }}</div>
-        <span v-if="recordView.maxModelNote" class="quality">{{ recordView.maxModelNote }}</span>
+        <div class="record-sub" :title="modelView.tip">{{ modelView.sub }}</div>
+        <span v-if="modelView.note" class="quality">{{ modelView.note }}</span>
       </button>
     </section>
 
-    <HistoryHeatmap :grid="grid" :summary="summary" @drill-day="emit('drillDay', $event)" />
+    <HistoryHeatmap
+      :grid="grid"
+      :summary="summary"
+      :selected-date="selectedDate"
+      @drill-day="emit('drillDay', $event)"
+      @drill-month="emit('drillMonth', $event)"
+      @select-day="selectDate"
+    />
+
+    <section class="card section-card project-ranking" aria-label="项目排行">
+      <div class="section-head table-head">
+        <div class="section-title">
+          <h2>项目排行</h2>
+          <span class="pill">按总 Token · {{ projectRows.length }} 个项目</span>
+        </div>
+      </div>
+      <div v-if="!projectRows.length" class="blank">所选范围内没有项目记录</div>
+      <ol v-else class="rank-list">
+        <li v-for="(row, index) in visibleProjects" :key="row.id" v-memo="[row]">
+          <button
+            type="button"
+            class="rank-row"
+            :title="row.title"
+            :data-project-key="row.id"
+            @click="emit('drillProject', row.key)"
+          >
+            <span class="rank-no">{{ index + 1 }}</span>
+            <span class="rank-main">
+              <span class="rank-label" :title="row.title">
+                <template v-for="(part, pi) in row.parts" :key="pi">{{ part }}<wbr /></template>
+              </span>
+              <span class="rank-meta">
+                {{ row.events }} 次请求
+                <template v-if="row.shareLabel !== '—'"> · 占 {{ row.shareLabel }}</template>
+                <template v-if="row.note"> · {{ row.note }}</template>
+              </span>
+              <span class="rank-bar" aria-hidden="true">
+                <i :style="{ transform: `scaleX(${row.shareScale})` }"></i>
+              </span>
+            </span>
+            <span class="rank-value selectable" :title="row.tip">{{ row.valueText }}</span>
+            <ChevronRight class="rank-arrow" />
+          </button>
+        </li>
+      </ol>
+      <div v-if="!showAllProjects && projectRows.length > projectLimit" class="expand-bar">
+        <button type="button" class="link" @click="showAllProjects = true">
+          展开全部 {{ projectRows.length }} 个项目（还有 {{ projectRows.length - projectLimit }} 个）
+        </button>
+      </div>
+    </section>
 
     <section class="card section-card">
       <div class="section-head table-head">
         <div class="section-title">
           <h2>模型统计</h2>
+          <span class="pill">按总 Token 降序</span>
           <span class="pill">{{ modelRows.length }} 个模型</span>
         </div>
       </div>
@@ -268,7 +413,7 @@ const visibleDays = computed(() =>
               <th>事件数</th>
               <th>输入合计</th>
               <th>输出</th>
-              <th>总 Token</th>
+              <th aria-sort="descending">总 Token</th>
               <th>已知总量占比</th>
               <th aria-label="按模型筛选"></th>
             </tr>
@@ -286,6 +431,7 @@ const visibleDays = computed(() =>
                   class="link"
                   :title="row.bucket.key ?? undefined"
                   :aria-label="'筛选模型 · ' + row.label"
+                  @click.stop="emit('drillModel', row.bucket.key)"
                 >
                   <span class="truncate">{{ row.label }}</span>
                 </button>
@@ -340,10 +486,18 @@ const visibleDays = computed(() =>
               v-for="row in visibleDays"
               :key="row.key"
               v-memo="[row]"
-              @click="emit('drillDay', row.key)"
+              :class="{ selected: row.selected }"
+              :aria-current="row.selected ? 'date' : undefined"
+              :data-date="row.key"
+              @click="openDay(row.key)"
             >
               <td>
-                <button type="button" class="link" :aria-label="'查看明细 · ' + row.key">
+                <button
+                  type="button"
+                  class="link"
+                  :aria-label="'查看明细 · ' + row.key"
+                  @click.stop="openDay(row.key)"
+                >
                   {{ row.key }}
                 </button>
               </td>
@@ -383,6 +537,9 @@ const visibleDays = computed(() =>
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space);
 }
+.history-stats > * {
+  min-width: 0;
+}
 .records {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -396,12 +553,15 @@ const visibleDays = computed(() =>
   text-align: left;
   height: auto;
   padding: 14px 16px;
-  gap: 6px;
+  gap: 5px;
   border-radius: var(--card-radius);
   background: var(--surface);
   border: 1px solid var(--edge);
   box-shadow: var(--shadow);
   white-space: normal;
+}
+.record-static {
+  cursor: default;
 }
 .record:enabled:hover {
   background: var(--surface);
@@ -409,21 +569,32 @@ const visibleDays = computed(() =>
 }
 .record:enabled:hover .arrow {
   color: var(--accent);
-  transform: translateX(2px);
 }
 .record-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
+  flex-wrap: wrap;
   font-size: var(--caption);
   color: var(--muted);
 }
-.record-head span {
+.record-head > span:first-child {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+.record-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.record-tag {
+  color: var(--tertiary);
+  font-size: var(--caption);
+  white-space: nowrap;
 }
 .record-head svg {
   width: 14px;
@@ -432,7 +603,6 @@ const visibleDays = computed(() =>
 }
 .record-head .arrow {
   color: var(--tertiary);
-  transition: transform 150ms var(--ease-apple), color 150ms ease;
 }
 .record-value {
   display: block;
@@ -443,22 +613,22 @@ const visibleDays = computed(() =>
   color: var(--text);
   max-width: 100%;
 }
-.record-value.record-path {
-  font-size: 0.9375rem;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-  word-break: break-word;
-}
 .record-sub {
   font-size: var(--caption);
   color: var(--muted);
   line-height: 1.4;
 }
 .quality {
-  display: block;
   font-size: var(--caption);
   color: var(--amber);
   font-weight: 400;
+}
+.record .quality {
+  display: block;
+}
+td .quality {
+  display: inline;
+  margin-left: 4px;
 }
 .section-head {
   display: flex;
@@ -482,18 +652,104 @@ const visibleDays = computed(() =>
 }
 .section-card {
   padding-block: var(--space) 6px;
+  min-width: 0;
 }
 .table-head {
   padding: 0 var(--inset) 8px;
 }
 .table-scroll {
   overflow: auto;
+  max-width: 100%;
 }
 .expand-bar {
   display: flex;
   justify-content: center;
   padding: 8px var(--inset) 6px;
   border-top: 1px solid var(--rule);
+}
+.rank-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.rank-list li + li {
+  border-top: 1px solid var(--rule);
+}
+.rank-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto 16px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  padding: 9px var(--inset);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+}
+.rank-row:enabled:hover {
+  background: var(--hover);
+}
+.rank-row:enabled:active {
+  background: var(--selection);
+}
+.rank-row:focus-visible {
+  outline-offset: -2px;
+}
+.rank-no {
+  font-size: var(--caption);
+  color: var(--tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rank-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.rank-label {
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rank-meta {
+  font-size: var(--caption);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rank-bar {
+  display: block;
+  height: 4px;
+  background: var(--well);
+  border-radius: var(--pill);
+  overflow: hidden;
+}
+.rank-bar i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--input-bar), var(--focus));
+  border-radius: inherit;
+}
+.rank-value {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  white-space: nowrap;
+}
+.rank-arrow {
+  color: var(--tertiary);
+}
+.rank-row:hover .rank-arrow {
+  color: var(--accent);
 }
 table {
   width: 100%;
@@ -530,21 +786,46 @@ tr:hover td, tr:focus-within td {
 tr:active td {
   background: var(--selection);
 }
+tbody tr.selected td,
+tbody tr.selected:hover td,
+tbody tr.selected:focus-within td {
+  background: var(--selection);
+  color: var(--text);
+}
+tbody tr.selected td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 .link {
   max-width: clamp(112px, 18vw, 320px);
   color: var(--text);
   font-weight: 500;
 }
-tr:hover .link, tr:focus-within .link, tr:hover svg {
+tr:hover .link, tr:focus-within .link, tr:hover svg, tbody tr.selected .link {
   color: var(--accent);
   text-decoration: none;
 }
 td svg {
-  transition: transform 150ms var(--ease-apple), color 150ms ease;
+  transition: color 150ms ease;
 }
 @media (prefers-reduced-motion: no-preference) {
-  tr:hover svg, tr:focus-within svg {
+  .record-head .arrow {
+    transition: transform 150ms var(--ease-apple), color 150ms ease;
+  }
+  .rank-arrow {
+    transition: transform 150ms var(--ease-apple), color 150ms ease;
+  }
+  td svg {
+    transition: transform 150ms var(--ease-apple), color 150ms ease;
+  }
+  .record:enabled:hover .arrow,
+  tr:hover svg, tr:focus-within svg,
+  .rank-row:hover .rank-arrow, .rank-row:focus-within .rank-arrow {
     transform: translateX(2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .record-head .arrow, .rank-arrow, td svg {
+    transition: none;
   }
 }
 .sum {
