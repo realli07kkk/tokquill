@@ -1,10 +1,12 @@
 # TokQuill
 
-Windows 与 macOS 本地 Agent 用量统计。按 UTC 日聚合，保留最近 30 个 UTC 日期的明细。内置 Codex、Claude Code、iCode、ZCode、DeepSeek Harness 和 Antigravity。所有来源默认停用，应用无配额、远程价格和遥测服务。
+Windows 与 macOS 本地 Agent 用量统计。按 UTC 日聚合，保留最近 30 个 UTC 日期的明细。内置 Codex、Claude Code、iCode、ZCode、DeepSeek Harness 和 Antigravity。所有来源默认停用，桌面界面分总览、Agent、历史、明细和设置五页，内置采集与统计离线运行，应用无配额、远程价格和遥测服务。
 
 [开发与验收](docs/README.md) · [设计](docs/design.md) · [外部插件](docs/plugins.md) · [进度](docs/progress.md)
 
-在桌面应用的 **Agent** 页核对[当前平台的默认目录](docs/compatibility.md#agent-默认目录)，点击 **开始采集** 即可授权所示目录并立即扫描。使用其他目录时，点击 **修改路径**，通过 **更换** 选择目录。启用后可在 **管理目录** 中增加目录或恢复默认值。停用会保留已选路径，重新开始时沿用。
+在桌面应用的 **Agent** 页核对[当前平台的默认目录](docs/compatibility.md#agent-默认目录)，点击 **授权并采集** 即可一次确认所示目录并立即扫描；目录无法访问或与已有来源冲突时会回到目录弹窗修改。使用其他目录时，点击 **修改路径**（启用后为 **管理目录**），通过 **更换**、**添加目录**、**移除目录** 或 **恢复默认目录** 调整。**停用** 位于 **更多操作** 菜单，会保留已选路径与历史；重新点击 **授权并采集** 时沿用。自定义插件可在同一菜单 **撤销信任**。
+
+桌面界面支持命令面板和键盘操作：macOS 使用 `⌘K`、`⌘1–5`、`⌘,`、`⌘R`、`⌘B` 与 `⌘[` / `⌘]`，Windows 使用 `Ctrl+K`、`Ctrl+1–5`、`Ctrl+,`、`Ctrl+R`、`Ctrl+B` 与 `Alt+←` / `Alt+→`。总览提供五套可持久化图表样式、构成及期间/同比对比；历史页提供活跃天数、日均、峰值、项目排行、模型/每日统计与热力图；明细页每页 50 条，支持可选列显示与请求详情抽屉。明细仅保留今天及此前 29 个 UTC 日（共 30 个 UTC 日），更早日期下钻到单日 **总览** 汇总。不同项目键即使显示同一路径也独立统计，并以短摘要区分。
 
 ZCode 选择含 `db.sqlite` 的目录，DeepSeek Harness 支持默认的 Zstandard 压缩会话。Antigravity 默认选择桌面版会话库，IDE 和 CLI 的 `conversations` 目录可另行授权，旧版 `.pb` 文件暂不计入。各来源的命令行 ID、统计口径和限制见[内置兼容矩阵](docs/compatibility.md)。维护适配器时查阅[数据接入契约和上游提交](docs/agent-contracts.md)。
 
