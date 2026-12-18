@@ -9,7 +9,7 @@ const { output } = await build({
   logLevel: 'error',
   build: { write: false, rolldownOptions: { input: import.meta.dirname + '/preview.html' } },
 })
-const types = { js: 'text/javascript', css: 'text/css', html: 'text/html' }
+const types = { js: 'text/javascript', css: 'text/css', html: 'text/html', svg: 'image/svg+xml' }
 const browser = await chromium.launch()
 try {
   const page = await browser.newPage({
@@ -106,6 +106,18 @@ try {
   )
   assert.deepEqual(await overflow('.content'), [0, 0])
   assert.deepEqual(await overflow('.breakdown'), [0, 0])
+  const reqHeights = await page.locator('.breakdown .cell-requests .num-line').evaluateAll((els) =>
+    els.map((el) => Math.round(el.getBoundingClientRect().height)),
+  )
+  assert(reqHeights.length > 0 && reqHeights.every((h) => h <= 24), '请求数单元格不得折行')
+  const metricColRights = await page.locator('.breakdown tbody tr').evaluateAll((trs) =>
+    [0, 1, 2].map((i) =>
+      trs.map((tr) => Math.round(tr.querySelectorAll('.cell-metric .num-main')[i].getBoundingClientRect().right)),
+    ),
+  )
+  for (const rights of metricColRights) {
+    assert(new Set(rights).size <= 1, `同列数字右缘应对齐，实际：${rights.join(',')}`)
+  }
   assert.equal(await page.locator('.overview .card').count(), 3)
   assert.equal(await page.locator('.model-dist').count(), 0, '窄屏不重复展示模型分布')
   const distRadios = page.getByRole('radiogroup', { name: '用量分组' }).getByRole('radio')
@@ -738,6 +750,15 @@ try {
     await page.getByRole('heading', { name: '内置 Agent' }).waitFor()
     assert.equal(await page.locator('.source .badge').count(), 6)
     assert.equal(await button('授权并采集').count(), 6)
+    const brandIcons = page.locator('.source .avatar.brand img.avatar-mark')
+    assert.equal(await brandIcons.count(), 6)
+    const loadedIcons = await brandIcons.evaluateAll((imgs) =>
+      imgs.map((el) => {
+        const img = el
+        return img.complete && img.naturalWidth > 0 && img.naturalHeight > 0
+      }),
+    )
+    assert.deepEqual(loadedIcons, [true, true, true, true, true, true], '全部内置 Agent 官方 SVG 图标须成功渲染')
     for (const [name, dir] of [
       ['iCode', windows ? 'AppData/Roaming/chrys/sessions' : '.chrys/sessions'],
       ['ZCode', '.zcode/cli/db'],
@@ -775,6 +796,8 @@ try {
   assert.equal(await directory(claude), 'C:\\Users\\Example\\.claude\\projects')
   assert.equal(await directory(codex), 'C:\\Users\\Example\\.codex\\sessions')
   const custom = source('示例插件')
+  assert.equal(await custom.locator('.avatar.brand').count(), 0)
+  assert.equal(await custom.locator('.avatar[data-tone="custom"]').count(), 1)
   await action(custom, '授权并采集').click()
   await custom.getByText(/上次成功/).waitFor()
   assert.equal(await directory(custom), 'C:\\Users\\Example\\.example\\logs')
@@ -906,6 +929,14 @@ try {
   await button('设置').click()
   await page.getByRole('heading', { name: '设置', exact: true }).waitFor()
   assert.equal(await page.locator('.manage .card').count(), 3)
+  assert.equal(await page.locator('.diagnostic .avatar.brand img.avatar-mark').count(), 2)
+  assert.equal(await page.locator('.diagnostic .avatar[data-tone="custom"]').count(), 1)
+  assert.deepEqual(
+    await page.locator('.diagnostic .avatar.brand img.avatar-mark').evaluateAll((imgs) =>
+      imgs.map((el) => el.complete && el.naturalWidth > 0 && el.naturalHeight > 0),
+    ),
+    [true, true],
+  )
   await button('重建进度').first().click()
   await button('取消').click()
   const interval = page.getByLabel('自动扫描间隔')
@@ -922,6 +953,7 @@ try {
   await page.getByRole('radio', { name: '跟随系统' }).check()
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
   await page.locator('.shell.dark').waitFor()
+  assert.equal(await css('.diagnostic .avatar.brand', 'background-color'), 'rgb(31, 42, 60)')
   await button('重建进度').first().click()
   assert.equal(await css('dialog[open]', 'animation-name'), 'none')
   await page.keyboard.press('Escape')

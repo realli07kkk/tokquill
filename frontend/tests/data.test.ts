@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
-  number, tokens, tokensCompact, tokenParts, time, project, ratio, flexWeight, day, series, hourlySeries, note, scale, windowRows, rowHeight, composition,
+  number, tokens, tokensCompact, tokenParts, unitSlotWidth, time, project, ratio, flexWeight, day, series, hourlySeries, note, scale, windowRows, rowHeight, composition,
   historyRecords, heatmapGrid, QueryCache, shallowEqualRecord, type Bucket, type HeatmapCell, type Metric, type Summary,
 } from '../src/data.ts'
 import {
@@ -867,4 +869,34 @@ test('告警文案未知代码回退空字符串并支持 Agent 专属说明', (
   assert.equal(agentIssueMessage('builtin.antigravity', 'LOCK_TIMEOUT'), '等待工作区超时，请稍后重试。')
   assert.equal(agentIssueMessage('builtin.claude', 'PARTIAL_SCAN'), issueMessage('PARTIAL_SCAN'))
   assert.equal(agentIssueMessage('builtin.antigravity', 'NOT_A_CODE'), '')
+})
+
+test('unitSlotWidth 按整列最宽中文单位计算对齐槽位且全无单位返回空', () => {
+  assert.equal(unitSlotWidth([]), '')
+  assert.equal(unitSlotWidth(['', '']), '')
+  assert.equal(unitSlotWidth(['万', '', '亿']), '1.05em')
+  assert.equal(unitSlotWidth(['亿', '千万', '万', '']), '2.05em')
+})
+
+test('内置 Agent 官方 SVG 图标齐全且为离线安全矢量资源', () => {
+  const dir = resolve(import.meta.dirname, '../src/assets/agents')
+  const agentIconsSource = readFileSync(resolve(import.meta.dirname, '../src/agentIcons.ts'), 'utf8')
+  const expected = [
+    ['builtin.codex', 'codex.svg'],
+    ['builtin.claude-code', 'claude-code.svg'],
+    ['builtin.icode', 'icode.svg'],
+    ['builtin.zcode', 'zcode.svg'],
+    ['builtin.deepseek-harness', 'deepseek-harness.svg'],
+    ['builtin.antigravity', 'antigravity.svg'],
+  ] as const
+  for (const [id, file] of expected) {
+    assert(agentIconsSource.includes(`'${id}'`), `缺少内置映射 ${id}`)
+    assert(agentIconsSource.includes(`./assets/agents/${file}`), `缺少资源导入 ${file}`)
+    const svg = readFileSync(resolve(dir, file), 'utf8').trim()
+    assert(svg.startsWith('<svg ') && svg.endsWith('</svg>'), `${file} 须为合法 SVG 文档`)
+    assert(svg.includes('viewBox='), `${file} 缺少 viewBox`)
+    assert(!/<script\b/i.test(svg), `${file} 禁止包含脚本`)
+    assert(!/<image\b/i.test(svg), `${file} 禁止嵌入位图`)
+    assert(!/href\s*=\s*["']https?:/i.test(svg), `${file} 禁止引用外链资源`)
+  }
 })
