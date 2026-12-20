@@ -85,7 +85,7 @@ const cellMeta = computed(() => {
         const events = number(bucket.event_count)
         if (state === 'unknown') {
           parts.push('用量未知', events + ' 次请求')
-        } else if (state === 'zero') {
+        } else if (state === 'zero' && !note(bucket)) {
           parts.push('零用量', events + ' 次请求')
         } else {
           parts.push('总 Token ' + tokens(value(bucket)))
@@ -147,31 +147,13 @@ type HoveredDetail = {
   note: string
 }
 
-const heatCard = ref<HTMLElement>()
 const heatScroll = ref<HTMLElement>()
 const weeksEl = ref<HTMLElement>()
 const hovered = shallowRef<HeatmapCell>()
-const tipLeft = ref(12)
-const tipTop = ref(10)
-const alignLeft = ref(false)
-const tipBelow = ref(false)
-const tipTracking = ref(false)
-
-let activeEl: HTMLElement | null = null
+const cursor = ref<HTMLElement>()
 let selectedEl: HTMLElement | null = null
+let tabEl: HTMLElement | null = null
 let needScrollEnd = false
-type GridMetrics = {
-  cardLeft: number
-  cardTop: number
-  cardWidth: number
-  originLeft: number
-  originTop: number
-  colStep: number
-  rowStep: number
-  cellW: number
-  cellH: number
-}
-let metrics: GridMetrics | null = null
 
 const detailCache = new Map<string, HoveredDetail>()
 watch(
@@ -180,14 +162,12 @@ watch(
     detailCache.clear()
     const nextToday = utcDay()
     if (nextToday !== todayUtc.value) todayUtc.value = nextToday
-    metrics = null
     clearTip()
     needScrollEnd = true
   },
 )
 watch(todayUtc, () => {
   detailCache.clear()
-  metrics = null
   clearTip()
 })
 
@@ -233,12 +213,6 @@ function detailFor(cell: HeatmapCell) {
   return out
 }
 
-const hoveredDetail = computed<HoveredDetail | undefined>(() => {
-  const cell = hovered.value
-  if (!cell) return undefined
-  return detailFor(cell)
-})
-
 const selectedCell = computed(() => {
   const date = props.selectedDate
   return date ? cellIndex.value.get(date) : undefined
@@ -251,52 +225,23 @@ const selectedDetail = computed<HoveredDetail | undefined>(() => {
   return detailFor(cell)
 })
 
+const detail = computed(() => hovered.value ? detailFor(hovered.value) : selectedDetail.value)
+
 watch(
   [heatScroll, () => props.grid],
   ([el]) => {
+    const date = props.selectedDate ?? props.grid.windowEnd
+    if (tabEl) tabEl.tabIndex = -1
+    tabEl = weeksEl.value?.querySelector<HTMLElement>('button:not(:disabled)[data-date="' + date + '"]')
+      ?? weeksEl.value?.querySelector<HTMLElement>('button[data-date="' + props.grid.windowEnd + '"]') ?? null
+    if (tabEl) tabEl.tabIndex = 0
     if (el) {
       el.scrollLeft = el.scrollWidth
       needScrollEnd = false
-      metrics = null
     }
   },
   { flush: 'post' },
 )
-
-// 进入网格时一次性测量单元格步距，后续 370+ 格悬停全部纯算术定位，零强制重排。
-function measureGrid(): GridMetrics | null {
-  const card = heatCard.value
-  const weeks = weeksEl.value
-  if (!card || !weeks) return null
-  const firstWeek = weeks.firstElementChild
-  const c00 = firstWeek?.firstElementChild as HTMLElement | null
-  if (!c00) return null
-  const cardRect = card.getBoundingClientRect()
-  const r00 = c00.getBoundingClientRect()
-  const c10 = firstWeek?.nextElementSibling?.firstElementChild as HTMLElement | null
-  const c01 = firstWeek?.children[1] as HTMLElement | null
-  const colStep = c10 ? c10.getBoundingClientRect().left - r00.left : r00.width
-  const rowStep = c01 ? c01.getBoundingClientRect().top - r00.top : r00.height
-  metrics = {
-    cardLeft: cardRect.left,
-    cardTop: cardRect.top,
-    cardWidth: cardRect.width,
-    originLeft: r00.left - cardRect.left,
-    originTop: r00.top - cardRect.top,
-    colStep,
-    rowStep,
-    cellW: r00.width,
-    cellH: r00.height,
-  }
-  return metrics
-}
-
-function setActiveEl(next: HTMLElement | null) {
-  if (activeEl === next) return
-  activeEl?.classList.remove('active')
-  activeEl = next
-  activeEl?.classList.add('active')
-}
 
 function applySelection() {
   selectedEl?.classList.remove('selected')
@@ -332,26 +277,11 @@ watch([() => props.selectedDate, () => props.grid, retainedFrom], applySelection
   flush: 'post',
 })
 
-function inspectCoords(el: HTMLElement, w: number, d: number, cell: HeatmapCell, forceMeasure = false) {
-  if (cell.outOfRange) return
-  if (forceMeasure) metrics = null
-  const m = metrics ?? measureGrid()
-  if (!m) return
-  const cellLeft = m.originLeft + w * m.colStep
-  const cellTop = m.originTop + d * m.rowStep
-  const anchorX = cellLeft + m.cellW / 2
-  const below = cellTop < 116
-  const leftSide = anchorX > m.cardWidth / 2
-  const tipWidth = Math.min(256, Math.max(0, m.cardWidth - 24))
-  const rawX = leftSide ? anchorX - tipWidth - 14 : anchorX + 14
-  const maxX = Math.max(12, m.cardWidth - tipWidth - 12)
-  const wasOpen = hovered.value != null
-  tipTracking.value = wasOpen && hovered.value?.date !== cell.date
-  tipLeft.value = Math.min(maxX, Math.max(12, rawX))
-  tipBelow.value = below
-  tipTop.value = below ? cellTop + m.cellH + 10 : Math.max(10, cellTop - 10)
-  alignLeft.value = leftSide
-  setActiveEl(el)
+// 游标和日期格共享网格的行列间距，滑动或缩放不必逐格读取布局。
+function inspectCoords(w: number, d: number, cell: HeatmapCell) {
+  if (hovered.value === cell) return
+  cursor.value?.style.setProperty('--week', String(w))
+  cursor.value?.style.setProperty('--day', String(d))
   hovered.value = cell
 }
 
@@ -371,14 +301,17 @@ function cellFromEvent(event: Event) {
 function onWeeksOver(event: MouseEvent) {
   const hit = cellFromEvent(event)
   if (!hit) return
-  if (hovered.value?.date === hit.cell.date) return
-  inspectCoords(hit.el, hit.w, hit.d, hit.cell)
+  inspectCoords(hit.w, hit.d, hit.cell)
 }
 
 function onWeeksFocusIn(event: FocusEvent) {
   const hit = cellFromEvent(event)
   if (!hit) return
-  inspectCoords(hit.el, hit.w, hit.d, hit.cell, true)
+  // 每次只移动一个 Tab 入口，不因焦点更新重新渲染整年格子。
+  if (tabEl && tabEl !== hit.el) tabEl.tabIndex = -1
+  tabEl = hit.el
+  hit.el.tabIndex = 0
+  inspectCoords(hit.w, hit.d, hit.cell)
   if (cellHasData(hit.cell)) select(hit.cell.date)
   else if (props.selectedDate) select(null)
 }
@@ -386,6 +319,7 @@ function onWeeksFocusIn(event: FocusEvent) {
 function onWeeksClick(event: MouseEvent) {
   const hit = cellFromEvent(event)
   if (!hit) return
+  if (document.activeElement !== hit.el) hit.el.focus({ preventScroll: true })
   if (cellHasData(hit.cell)) select(hit.cell.date)
   else if (props.selectedDate) select(null)
 }
@@ -406,9 +340,23 @@ function onWeeksKeydown(event: KeyboardEvent) {
     clearTip()
     return
   }
-  if (event.key !== 'Enter') return
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
   const hit = cellFromEvent(event)
-  if (!hit || !cellHasData(hit.cell)) return
+  if (!hit) return
+  const moves: Record<string, number> = { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 }
+  const offset = moves[event.key]
+  if (offset || event.key === 'Home' || event.key === 'End') {
+    event.preventDefault()
+    const pos = hit.w * 7 + hit.d + (offset ?? 0)
+    const date = event.key === 'Home' ? props.grid.windowStart
+      : event.key === 'End' ? props.grid.windowEnd
+      : props.grid.weeks[Math.floor(pos / 7)]?.[pos % 7]?.date
+    if (date && cellIndex.value.has(date)) {
+      weeksEl.value?.querySelector<HTMLElement>(`[data-date="${date}"]`)?.focus()
+    }
+    return
+  }
+  if (event.key !== 'Enter' || !cellHasData(hit.cell)) return
   event.preventDefault()
   select(hit.cell.date)
   emit('drillDay', hit.cell.date)
@@ -419,35 +367,11 @@ function clearSelection() {
 }
 
 function clearTip() {
-  setActiveEl(null)
   hovered.value = undefined
-  tipTracking.value = false
 }
 
-function onScroll() {
-  metrics = null
-  if (hovered.value) clearTip()
-}
-
-let lastWidth = 0
-const resize = new ResizeObserver((entries) => {
-  const width = entries[0]?.contentRect.width ?? 0
-  if (lastWidth && width === lastWidth) return
-  lastWidth = width
-  metrics = null
-  clearTip()
-})
-onMounted(() => {
-  lastWidth = 0
-  if (heatCard.value) resize.observe(heatCard.value)
-  applySelection()
-})
+onMounted(applySelection)
 onActivated(() => {
-  metrics = null
-  if (heatCard.value) {
-    resize.disconnect()
-    resize.observe(heatCard.value)
-  }
   const nextToday = utcDay()
   if (nextToday !== todayUtc.value) todayUtc.value = nextToday
   validateSelection()
@@ -458,20 +382,15 @@ onActivated(() => {
   applySelection()
   void nextTick(applySelection)
 })
-onDeactivated(() => {
-  clearTip()
-  metrics = null
-  resize.disconnect()
-})
+onDeactivated(clearTip)
 onUnmounted(() => {
-  resize.disconnect()
-  activeEl = null
   selectedEl = null
+  tabEl = null
 })
 </script>
 
 <template>
-  <section ref="heatCard" class="card heatmap-card" aria-label="用量热力图">
+  <section class="card heatmap-card" aria-label="用量热力图">
     <div class="section-head">
       <div class="section-title">
         <h2>用量热力图</h2>
@@ -511,13 +430,7 @@ onUnmounted(() => {
         <span></span>
         <span></span>
       </div>
-      <div
-        ref="heatScroll"
-        class="heat-scroll"
-        @mouseenter="measureGrid"
-        @mouseleave="clearTip"
-        @scroll.passive="onScroll"
-      >
+      <div ref="heatScroll" class="heat-scroll">
         <div class="heat-board" :style="{ '--weeks': grid.weeks.length }">
           <div class="months">
             <button
@@ -538,6 +451,7 @@ onUnmounted(() => {
             role="grid"
             aria-label="每日用量热力图"
             @mouseover="onWeeksOver"
+            @mouseleave="clearTip"
             @focusin="onWeeksFocusIn"
             @focusout="clearTip"
             @click="onWeeksClick"
@@ -562,74 +476,41 @@ onUnmounted(() => {
                 :data-state="cellMeta.get(cell.date)?.state"
                 :class="cellClass(cell)"
                 :disabled="cell.outOfRange"
-                :tabindex="cell.outOfRange ? -1 : 0"
+                tabindex="-1"
                 :aria-label="cell.outOfRange ? undefined : cellMeta.get(cell.date)?.label"
               ></button>
             </div>
+            <i ref="cursor" v-show="hovered" class="heat-cursor" aria-hidden="true"></i>
           </div>
         </div>
       </div>
     </div>
-    <div v-if="selectedDetail" class="selection-bar" role="status">
-      <span class="sel-dot" aria-hidden="true"></span>
-      <strong>{{ selectedDetail.date }}</strong>
-      <span class="sel-meta">
-        {{
-          selectedDetail.state === 'unknown'
-            ? '用量未知'
-            : selectedDetail.state === 'zero'
-              ? '零用量'
-              : '总量 ' + selectedDetail.total
-        }}
-      </span>
-      <span class="sel-retention" :class="{ archived: selectedDetail.archived }">
-        {{ selectedDetail.archived ? '超过 UTC 30 天 · 仅保留日汇总' : 'UTC 30 天内 · 保留明细' }}
-      </span>
-      <span class="sel-spacer"></span>
-      <button
-        type="button"
-        class="link sel-open"
-        :data-date="selectedDetail.date"
-        @click="emit('drillDay', selectedDetail.date)"
-      >
-        查看 {{ selectedDetail.date }} {{ selectedDetail.archived ? '汇总' : '明细' }}
-      </button>
-      <button type="button" class="link sel-clear" @click="clearSelection">清除选择</button>
-    </div>
-    <div
-      v-if="hoveredDetail"
-      class="tip"
-      :class="{ left: alignLeft, below: tipBelow, tracking: tipTracking }"
-      aria-hidden="true"
-      :style="{
-        transform: `translate3d(${tipLeft}px, ${tipTop}px, 0)${tipBelow ? '' : ' translateY(-100%)'}`,
-      }"
-    >
-      <strong>{{ hoveredDetail.date }}</strong>
-      <template v-if="hoveredDetail.hasBucket">
-        <div>事件数<b>{{ hoveredDetail.events }} 次</b></div>
-        <div>输入合计<b>{{ hoveredDetail.inputTotal }}</b></div>
-        <div>输出<b>{{ hoveredDetail.output }}</b></div>
-        <div>总量<b>{{ hoveredDetail.total }}</b></div>
-        <small v-if="hoveredDetail.state === 'usage' && hoveredDetail.note" class="state-note">
-          {{ hoveredDetail.note }}
-        </small>
-        <small v-else-if="hoveredDetail.state === 'zero'" class="state-note">
-          零用量 · 无 Token 消耗
-        </small>
-        <small v-else-if="hoveredDetail.state === 'unknown'" class="state-note">用量未知</small>
-        <small class="retention-note" :class="{ archived: hoveredDetail.archived }">
-          {{
-            hoveredDetail.archived
-              ? '超过 UTC 30 天 · 仅保留日汇总'
-              : 'UTC 30 天内 · 保留明细'
-          }}
-        </small>
-        <div class="tip-hint">
-          单击选中 · 双击或回车查看{{ hoveredDetail.archived ? '汇总' : '明细' }}
-        </div>
-      </template>
-      <div v-else>无事件</div>
+    <div class="selection-bar">
+      <div v-if="detail" class="tip" aria-hidden="true">
+        <strong>{{ detail.date }}</strong>
+        <template v-if="detail.hasBucket">
+          <b v-if="detail.state === 'unknown'">用量未知</b>
+          <b v-else-if="detail.state === 'zero' && !detail.note">零用量</b>
+          <b v-else :title="detail.totalExact">{{ detail.total }}</b>
+          <span v-if="detail.state !== 'unknown' && detail.note" class="quality">{{ detail.note }}</span>
+          <span>{{ detail.events }} 次请求</span>
+          <span>输入合计 {{ detail.inputTotal }}</span>
+          <span>输出 {{ detail.output }}</span>
+          <span :class="{ quality: detail.archived }">{{ detail.archived ? '已归档 · 仅日汇总' : '保留明细' }}</span>
+        </template>
+        <span v-else>无事件</span>
+      </div>
+      <span v-else>悬停查看用量，单击选中日期，双击或回车查看明细或汇总</span>
+      <div v-if="selectedDetail" class="sel-actions">
+        <button
+          type="button"
+          class="link sel-open"
+          :data-date="selectedDetail.date"
+          @click="emit('drillDay', selectedDetail.date)"
+        >查看 {{ selectedDetail.date }} {{ selectedDetail.archived ? '汇总' : '明细' }}</button>
+        <button type="button" class="link sel-clear" @click="clearSelection">清除选择</button>
+      </div>
+      <span v-else class="key-hint">↑ ↓ 按天 · ← → 按周</span>
     </div>
   </section>
 </template>
@@ -715,7 +596,7 @@ onUnmounted(() => {
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 2px;
+  padding: 2px;
 }
 .heat-board {
   width: 100%;
@@ -760,6 +641,7 @@ onUnmounted(() => {
   color: var(--accent);
 }
 .weeks {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(var(--weeks), minmax(8px, 1fr));
   gap: var(--heat-gap);
@@ -819,142 +701,45 @@ onUnmounted(() => {
   visibility: hidden;
   pointer-events: none;
 }
-button.cell:enabled:hover,
-button.cell.active {
-  outline: 1.5px solid var(--accent);
-  outline-offset: 1px;
-}
-button.cell.selected {
-  outline: 2px solid var(--text);
-  outline-offset: 1px;
-  z-index: 1;
-}
-button.cell.selected:hover,
-button.cell.selected.active {
-  outline-color: var(--text);
-}
-.selection-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  padding: 7px 10px;
-  border: 1px solid var(--edge);
-  border-radius: 10px;
-  background: var(--well);
-  font-size: var(--caption);
-  color: var(--muted);
-}
-.selection-bar strong {
-  color: var(--text);
-  font-weight: 600;
-}
-.sel-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex: none;
-}
-.sel-meta {
-  color: var(--text);
-}
-.sel-retention {
-  color: var(--tertiary);
-}
-.sel-retention.archived {
-  color: var(--amber);
-}
-.sel-spacer {
-  flex: 1;
-  min-width: 0;
-}
-.selection-bar button {
-  height: auto;
-  min-height: 22px;
-  line-height: 1.3;
-}
-.sel-open {
-  color: var(--accent);
-  font-weight: 500;
-}
-.sel-clear {
-  color: var(--muted);
-}
-.tip {
-  --width: min(256px, 100% - 24px);
+.heat-cursor {
   position: absolute;
   top: 0;
   left: 0;
-  width: var(--width);
-  padding: 10px 12px;
-  color: var(--text);
-  border: 1px solid var(--edge);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  box-shadow: var(--float-shadow);
-  border-radius: 12px;
-  font-size: var(--caption);
+  width: calc((100% + var(--heat-gap)) / var(--weeks) - var(--heat-gap));
+  height: calc((100% + var(--heat-gap)) / 7 - var(--heat-gap));
+  transform: translate3d(calc((100% + var(--heat-gap)) * var(--week)), calc((100% + var(--heat-gap)) * var(--day)), 0);
+  border-radius: 4px;
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
   pointer-events: none;
-  contain: layout style paint;
-  will-change: transform;
-  z-index: 5;
+  transition: transform 90ms var(--ease-apple);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .tip.tracking {
-    transition: transform 85ms var(--ease-apple);
-  }
+button.cell.selected {
+  box-shadow: inset 0 0 0 1px var(--surface);
+  outline: 2px solid var(--text);
 }
-.tip div {
+.selection-bar, .tip, .sel-actions {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0 6px;
-  margin-top: 3px;
+  gap: 3px 12px;
+}
+.selection-bar {
+  margin-top: 10px;
+  padding: 8px 12px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: var(--surface-tint);
   color: var(--muted);
+  font-size: var(--caption);
+  font-variant-numeric: tabular-nums;
 }
-.tip b {
-  color: var(--text);
-  font-weight: 500;
-}
-.tip small {
-  display: block;
-  text-align: right;
-  width: 100%;
-  font-size: inherit;
-  color: var(--amber);
-}
-.tip small.retention-note {
-  text-align: left;
-  color: var(--tertiary);
-}
-.tip small.retention-note.archived {
-  color: var(--amber);
-}
-.tip .tip-hint {
-  display: block;
-  margin-top: 6px;
-  padding-top: 4px;
-  border-top: 1px solid var(--rule);
-  color: var(--tertiary);
-  font-size: 0.6875rem;
-  line-height: 1.35;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .months .month {
-    transition: color 120ms ease;
-  }
-  .selection-bar button {
-    transition: color 120ms ease;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tip.tracking,
-  .months .month,
-  .selection-bar button {
-    transition: none;
-  }
+.tip strong, .tip b { color: var(--text); font-weight: 600; }
+.tip .quality { color: var(--amber); }
+.sel-actions, .key-hint { margin-left: auto; }
+.sel-actions button { min-height: 22px; height: auto; }
+.sel-clear { color: var(--muted); }
+@media (max-width: 1150px) {
+  .selection-bar { min-height: 62px; }
 }
 </style>
