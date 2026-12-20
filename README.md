@@ -8,6 +8,8 @@ Windows 与 macOS 本地 Agent 用量统计。按 UTC 日聚合，保留最近 3
 
 桌面界面支持命令面板和键盘操作：macOS 使用 `⌘K`、`⌘1–5`、`⌘,`、`⌘R`、`⌘B` 与 `⌘[` / `⌘]`，Windows 使用 `Ctrl+K`、`Ctrl+1–5`、`Ctrl+,`、`Ctrl+R`、`Ctrl+B` 与 `Alt+←` / `Alt+→`。总览提供五套可持久化图表样式、构成及期间/同比对比；历史页提供活跃天数、日均、峰值、项目排行、模型/每日统计与热力图；明细页每页 50 条，支持可选列显示与请求详情抽屉。明细仅保留今天及此前 29 个 UTC 日（共 30 个 UTC 日），更早日期下钻到单日 **总览** 汇总。不同项目键即使显示同一路径也独立统计，并以短摘要区分。
 
+- 在总览的五种趋势图上按住并横向拖动，松手后固定读数。用左右键微调，按 Esc 解锁。
+
 ZCode 选择含 `db.sqlite` 的目录，DeepSeek Harness 支持默认的 Zstandard 压缩会话。Antigravity 默认选择桌面版会话库，IDE 和 CLI 的 `conversations` 目录可另行授权，旧版 `.pb` 文件暂不计入。各来源的命令行 ID、统计口径和限制见[内置兼容矩阵](docs/compatibility.md)。维护适配器时查阅[数据接入契约和上游提交](docs/agent-contracts.md)。
 
 运行 `go run ./cmd/tokquill --help` 查看命令。全局参数放子命令前。`--json` 输出单个对象。示例使用已获授权的本地目录。

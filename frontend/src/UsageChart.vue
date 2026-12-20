@@ -146,6 +146,7 @@ watch(
 watch(
   () => props.chartStyle,
   () => {
+    cancelScrub()
     hover.value = undefined
     tipTracking.value = false
     lastAnchor = null
@@ -178,6 +179,7 @@ function validateLock() {
 }
 
 watch(slots, () => {
+  cancelScrub()
   tipCache.clear()
   if (!chartActive) return
   validateLock()
@@ -268,6 +270,7 @@ function repositionLocked() {
 }
 
 function unlock(clearHover = true) {
+  cancelScrub()
   locked.value = undefined
   if (clearHover) {
     hover.value = undefined
@@ -382,6 +385,71 @@ function slotTarget(target: EventTarget | null): { el: Element; index: number } 
   const index = Number(raw)
   if (!Number.isInteger(index)) return null
   return slots.value[index] ? { el, index } : null
+}
+
+// 只在按下时测量所在轨道。矩阵的间隙、四轨的各自宽度和 SVG 留白都计入坐标。
+let scrub: {
+  id: number
+  origin: number
+  step: number
+  previous?: LockedSlot
+  focus: number
+} | undefined
+
+function startScrub(event: PointerEvent) {
+  const host = chart.value
+  if (!host || scrub || !event.isPrimary || event.button !== 0 || event.ctrlKey) return
+  const hit = slotTarget(event.target)
+  const lane = hit?.el.parentElement
+  const last = slots.value.length - 1
+  if (!hit || !lane || last < 1 || !hit.el.matches('.slot-zone, .zone, .cell')) return
+  const selector = ':is(.slot-zone, .zone, .cell)'
+  const a = lane.querySelector(selector + '[data-i="0"]')?.getBoundingClientRect()
+  const b = lane.querySelector(selector + '[data-i="' + last + '"]')?.getBoundingClientRect()
+  if (!a || !b || b.left <= a.left) return
+  // 流光面积的首尾点在边界，末热区自最后半个间距开始。
+  const stream = props.chartStyle === 'stream'
+  const origin = stream ? a.left : a.left + a.width / 2
+  const step = stream ? (b.left - a.left) / (last - 0.5) : (b.left + b.width / 2 - origin) / last
+  host.setPointerCapture(event.pointerId)
+  refreshChartBounds()
+  scrub = { id: event.pointerId, origin, step, previous: locked.value, focus: focusIndex.value }
+  host.toggleAttribute('data-scrubbing', true)
+  host.addEventListener('pointermove', moveScrub)
+  moveScrub(event)
+}
+
+function moveScrub(event: PointerEvent) {
+  if (!scrub || event.pointerId !== scrub.id) return
+  const { origin, step } = scrub
+  const i = Math.max(0, Math.min(slots.value.length - 1, Math.round((event.clientX - origin) / step)))
+  if (locked.value?.index !== i) lockAt(i, origin + step * i)
+}
+
+function releaseScrub() {
+  const host = chart.value
+  const id = scrub?.id
+  scrub = undefined
+  if (!host || id == null) return
+  host.removeEventListener('pointermove', moveScrub)
+  host.removeAttribute('data-scrubbing')
+  if (host.hasPointerCapture(id)) host.releasePointerCapture(id)
+}
+
+function cancelScrub(event?: PointerEvent) {
+  if (!scrub || (event && event.pointerId !== scrub.id)) return
+  locked.value = scrub.previous
+  focusIndex.value = scrub.focus
+  hover.value = undefined
+  releaseScrub()
+  if (locked.value) repositionLocked()
+}
+
+function finishScrub(event: PointerEvent) {
+  if (scrub?.id !== event.pointerId) return
+  moveScrub(event)
+  releaseScrub()
+  if (locked.value) focusSlot(locked.value.index)
 }
 
 function onChartClick(event: MouseEvent) {
@@ -673,7 +741,7 @@ function detachWindowKey() {
   windowKeyAttached = false
 }
 watch(locked, (value) => {
-  if (value) attachWindowKey()
+  if (value && chartActive) attachWindowKey()
   else detachWindowKey()
 })
 
@@ -689,6 +757,7 @@ const resize = new ResizeObserver((entries) => {
   if (!widthChanged && !heightChanged) return
   lastChartWidth = width
   lastChartHeight = height
+  cancelScrub()
   if (widthChanged) {
     hover.value = undefined
     tipTracking.value = false
@@ -726,6 +795,7 @@ onActivated(() => {
   }
 })
 onDeactivated(() => {
+  cancelScrub()
   chartActive = false
   restorePickerFocus = Boolean(
     styleOpen.value ||
@@ -741,6 +811,7 @@ onDeactivated(() => {
   detachWindowKey()
 })
 onUnmounted(() => {
+  releaseScrub()
   resize.disconnect()
   detachWindowKey()
   detachStyleListeners()
@@ -757,6 +828,10 @@ onUnmounted(() => {
     :data-active-index="activeIndex ?? undefined"
     ref="chart"
     @mouseenter="refreshChartBounds"
+    @pointerdown="startScrub"
+    @pointerup="finishScrub"
+    @pointercancel="cancelScrub"
+    @lostpointercapture.self="cancelScrub"
     @click="onChartClick"
     @keydown="onChartKeydown"
   >
@@ -972,6 +1047,16 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.chart :deep(:is(.slot-zone, .zone, .cell[data-i])) {
+  touch-action: pan-y;
+  cursor: ew-resize;
+}
+.chart[data-scrubbing] {
+  cursor: ew-resize;
+}
+.chart[data-scrubbing] .tip {
+  pointer-events: none;
+}
 .chart {
   position: relative;
   min-width: 0;

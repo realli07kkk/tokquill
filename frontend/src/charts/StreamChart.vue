@@ -379,7 +379,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="z in computedData.zones"
             :key="'r-' + z.slot.key"
-            v-memo="[z.cx, z.rugOp, computedData.rugW]"
+            v-memo="[z.cx, z.rugOp, computedData.rugW, H]"
             :x="z.cx - computedData.rugW / 2"
             :y="rugY"
             :width="computedData.rugW"
@@ -396,7 +396,7 @@ function onKey(event: KeyboardEvent, index: number) {
             v-for="z in computedData.zones"
             v-show="z.showTick"
             :key="'x-' + z.slot.key"
-            v-memo="[z.cx, z.showTick, z.slot.label, activeIndex === z.i, locked]"
+            v-memo="[z.cx, z.showTick, z.slot.label, activeIndex === z.i, locked, H]"
             :x="z.cx"
             :y="H - 5"
             :data-i="z.i"
@@ -441,7 +441,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="z in computedData.zones"
             :key="'z-' + z.slot.key"
-            v-memo="[z.slot.key, z.slot.title, z.x, z.w, z.i === tabStop]"
+            v-memo="[z.slot.key, z.slot.title, z.x, z.w, z.i === tabStop, H]"
             class="slot-zone"
             :data-i="z.i"
             :x="z.x"

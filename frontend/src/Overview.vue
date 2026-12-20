@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Check, ChevronRight, Copy } from '@lucide/vue'
+import { Check, Copy } from '@lucide/vue'
 import {
   composition,
   flexWeight,
@@ -613,20 +613,14 @@ onUnmounted(() => {
               >
                 <td>
                   <button
-                    class="link"
+                    class="link truncate"
                     :disabled="pending || refreshing || failed"
                     :title="row.title"
                     :aria-label="'查看明细 · ' + row.label"
-                  >
-                    <i class="row-dot" :style="{ background: row.color }"></i>
-                    <span class="truncate">{{ row.label }}</span>
-                  </button>
+                  ><i class="row-dot" :style="{ background: row.color }"></i>{{ row.label }}</button>
                 </td>
                 <td class="cell-requests">
-                  <span class="num-line">
-                    <b class="num-main">{{ row.events }}</b
-                    ><span class="num-unit">次</span>
-                  </span>
+                  <b class="num-line num-main">{{ row.events }}<span class="num-unit">次</span></b>
                 </td>
                 <td
                   v-for="cell in row.cells"
@@ -635,14 +629,12 @@ onUnmounted(() => {
                   :class="{ sum: cell.key === 'total' }"
                   :title="cell.tip"
                 >
-                  <span class="num-line">
-                    <b class="num-main">{{ cell.value }}</b
-                    ><span
-                      v-if="cell.unitSlot"
-                      class="num-unit unit-slot"
-                      :style="{ width: cell.unitSlot }"
-                    >{{ cell.unit }}</span>
-                  </span>
+                  <b class="num-main">{{ cell.value }}</b
+                  ><span
+                    v-if="cell.unitSlot"
+                    class="num-unit unit-slot"
+                    :style="{ width: cell.unitSlot }"
+                  >{{ cell.unit }}</span>
                   <span v-if="cell.note" class="quality">{{ cell.note }}</span>
                 </td>
                 <td class="cell-share">
@@ -651,7 +643,12 @@ onUnmounted(() => {
                     <b class="pct">{{ row.shareLabel }}</b>
                   </div>
                 </td>
-                <td class="chev"><ChevronRight /></td>
+                <td class="chev" aria-hidden="true">
+                  <!-- 静态箭头可由编译器复用，长表无需为每行保留图标组件。 -->
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m9 6 6 6-6 6" />
+                  </svg>
+                </td>
               </tr>
               <tr v-if="groups.after" aria-hidden="true" :style="{ height: groups.after + 'px' }"></tr>
             </tbody>
@@ -1025,9 +1022,7 @@ tr:active td {
   background: var(--selection);
 }
 .link {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
   width: 100%;
   height: auto;
   padding: 0;
@@ -1040,16 +1035,13 @@ tr:active td {
   white-space: nowrap;
   min-width: 0;
 }
-.link .truncate {
-  flex: 1 1 auto;
-  min-width: 0;
-  text-align: left;
-}
 .row-dot {
+  display: inline-block;
   width: 8px;
   height: 8px;
+  margin-right: 8px;
+  vertical-align: 1px;
   border-radius: 50%;
-  flex: none;
 }
 tr:hover .link,
 tr:focus-within .link,
@@ -1062,12 +1054,15 @@ tr:hover svg {
   align-items: baseline;
   justify-content: flex-end;
   gap: 3px;
+}
+.num-line,
+td.cell-metric {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .unit-slot {
   display: inline-block;
-  flex: none;
+  margin-left: 3px;
   text-align: left;
   white-space: nowrap;
 }
@@ -1119,7 +1114,8 @@ td .quality {
 }
 .share .pct {
   flex: none;
-  width: 46px;
+  min-width: 46px;
+  white-space: nowrap;
   text-align: right;
   font-weight: 600;
   color: var(--text);

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { build } from 'vite'
+import { checkInteractions } from './interactions.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const { output } = await build({
@@ -1044,6 +1045,7 @@ try {
   await button('后退').click()
   await dailyTable.locator('[aria-rowindex="1096"]').waitFor()
   assert(await page.locator('.content').evaluate(el => el.scrollTop > 30000))
+  await checkInteractions({ page, open, button, shortcut })
   assert.deepEqual(errors, [])
   console.log('桌面界面合成回归通过')
 } finally {

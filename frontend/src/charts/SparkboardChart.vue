@@ -386,7 +386,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="(s, i) in slots"
             :key="'z1-' + s.key"
-            v-memo="[s.key, s.title, i === tabStop, model.stepX]"
+            v-memo="[s.key, s.title, i === tabStop, model.stepX, H]"
             class="zone"
             :data-i="i"
             :x="padL + model.stepX * i"
@@ -432,7 +432,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="(s, i) in slots"
             :key="'z2-' + s.key"
-            v-memo="[s.key, model.stepX]"
+            v-memo="[s.key, model.stepX, H]"
             class="zone"
             :data-i="i"
             :x="padL + model.stepX * i"
@@ -483,7 +483,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="(s, i) in slots"
             :key="'z3-' + s.key"
-            v-memo="[s.key, model.stepX]"
+            v-memo="[s.key, model.stepX, H]"
             class="zone"
             :data-i="i"
             :x="padL + model.stepX * i"
@@ -530,7 +530,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="(s, i) in slots"
             :key="'z4-' + s.key"
-            v-memo="[s.key, model.stepX]"
+            v-memo="[s.key, model.stepX, H]"
             class="zone"
             :data-i="i"
             :x="padL + model.stepX * i"

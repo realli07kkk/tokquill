@@ -641,7 +641,7 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
         </div>
         <div class="chart-preview" aria-label="总览图表样例预览">
           <div class="preview-meta">
-            <span class="preview-tag">样例预览 · 合成数据（支持悬停与内部交互）</span>
+            <span class="preview-tag">合成样例 · 可悬停查看、拖动选点，按 Esc 解锁</span>
             <div class="preview-range" role="tablist" aria-label="样例时间范围">
               <button
                 type="button"
@@ -934,11 +934,12 @@ section {
   box-shadow: var(--switch-shadow);
 }
 .chart-preview :deep(.chart.embedded) {
-  min-height: 268px;
+  /* 为内部百分比高度提供确定基准，避免 SVG 按固有宽高比溢出预览。 */
+  height: clamp(280px, calc(32vh + 24px), 380px);
 }
 @media (max-height: 740px) {
   .chart-preview :deep(.chart.embedded) {
-    min-height: 172px;
+    height: 210px;
   }
 }
 .setting + .setting, .source + .source, .source + .plugins {

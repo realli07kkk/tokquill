@@ -550,7 +550,7 @@ function onKey(event: KeyboardEvent, index: number) {
           <rect
             v-for="item in layout.items"
             :key="'z-' + item.slot.key"
-            v-memo="[item.slot.key, item.slot.title, item.i === tabStop, layout.stepX]"
+            v-memo="[item.slot.key, item.slot.title, item.i === tabStop, layout.stepX, H]"
             class="slot-zone"
             :data-i="item.i"
             :x="padL + layout.stepX * item.i"
