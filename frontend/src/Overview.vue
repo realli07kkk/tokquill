@@ -17,7 +17,7 @@ import {
 } from './data'
 import type { Filter } from '../bindings/github.com/realli07kkk/tokquill/internal/storage/models'
 import type { ChartStyle } from './chart'
-import { copyText } from './detail'
+import { useCopyFeedback } from './copyFeedback'
 import {
   buildComparison,
   figureParts,
@@ -143,23 +143,8 @@ const summaryView = computed(() => {
 })
 
 const rawTotalExact = computed(() => value(props.summary))
-const copyState = ref<'idle' | 'ok' | 'fail'>('idle')
-let copyTimer: ReturnType<typeof setTimeout> | undefined
-const copyStatus = computed(() =>
-  copyState.value === 'ok'
-    ? '已复制精确值'
-    : copyState.value === 'fail'
-      ? '复制失败，请手动选择文本'
-      : '',
-)
-async function copyTotal() {
-  const raw = rawTotalExact.value
-  if (raw == null) return
-  const ok = await copyText(raw)
-  copyState.value = ok ? 'ok' : 'fail'
-  clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => (copyState.value = 'idle'), ok ? 1600 : 2600)
-}
+const { copy, feedback, resetCopy } = useCopyFeedback()
+watch(rawTotalExact, resetCopy)
 
 const rowPalette = ['var(--m-0)', 'var(--m-1)', 'var(--m-2)', 'var(--m-3)', 'var(--m-4)', 'var(--m-5)']
 const sortedGroups = computed(() =>
@@ -448,7 +433,6 @@ onUnmounted(() => {
   media?.removeEventListener('change', syncWide)
   comparisonGen++
   comparisonRequest?.abort()
-  clearTimeout(copyTimer)
 })
 </script>
 
@@ -501,17 +485,17 @@ onUnmounted(() => {
               class="icon copy-figure"
               aria-label="复制总 Token 精确值"
               :title="'复制精确值 · ' + summaryView.totalTip"
-              @click="copyTotal"
+              :class="{ confirmed: feedback?.ok }"
+              @click="copy('total', rawTotalExact)"
             >
-              <Check v-if="copyState === 'ok'" />
+              <Check v-if="feedback?.ok" />
               <Copy v-else />
             </button>
             <span
-              v-if="copyStatus"
               class="copy-status"
-              :class="{ error: copyState === 'fail' }"
+              :class="{ error: feedback && !feedback.ok, 'status-only': !feedback || feedback.ok }"
               role="status"
-              >{{ copyStatus }}</span
+              >{{ feedback?.message }}</span
             >
             <span v-if="summaryView.totalNote" class="quality">{{ summaryView.totalNote }}</span>
           </div>

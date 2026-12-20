@@ -17,7 +17,7 @@
 | A11 配置 | 高版配置、未知字段、损坏、并发摘要及外库拒写 | 真实磁盘满、同步失败、旧数据迁移和对账 |
 | A12 隐私 | 合成哨兵检查含 CLI、部分 IPC、数据库、WAL、SHM、工作区与诊断。静态核查应用源码无主动出站调用 | 独立抓包、系统崩溃工件和第三方程序行为，进程隔离无法约束恶意插件 |
 | A13 目标平台 | Apple Silicon 实机窗口、查询、目录选择、取消、退出和 ad hoc 签名。另三个目标编译通过 | Intel Mac、Windows 10/11 amd64 和 arm64 运行、安装、重定向、签名公证 |
-| A14 性能 | [每次变更的回归检查](performance-regression.md)、本机百万条 CLI 基线、合成历史查询与 WAL 计量、长表虚拟滚动、实际窗口切换 | 百万条 GUI 内存和响应、其他硬件阈值 |
+| A14 性能 | [每次变更的回归检查](performance-regression.md)、本机百万条 CLI 基线、合成历史查询与 WAL 计量、长表虚拟滚动、实际窗口切换、[桌面交互专项对照](progress.md#2026-12-19--趋势游标热力图和桌面操作反馈) | 百万条 GUI 内存和响应、其他硬件阈值 |
 
 本地已执行 gofmt 检查、go mod verify、go vet、go test、go test -race，以及两个 Windows 目标的 production vet。示例在其独立 module 内通过 vet 和 test。前端通过 Vue 类型检查、Node 测试、Vite 生产资源构建与 Playwright 合成页面检查。桌面改版的实机与合成验证范围见[进度](progress.md#桌面改版--历史筛选和首次使用)。
 

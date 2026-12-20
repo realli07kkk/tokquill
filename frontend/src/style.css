@@ -116,6 +116,23 @@ p, .muted, .blank, th {
 .small, p {
   font-size: var(--caption);
 }
+.status-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.shell button.confirmed {
+  color: var(--success);
+  background: var(--success-bg);
+  opacity: 1;
+}
+.confirmed svg { animation: confirm-in 180ms var(--ease-detent); }
+@keyframes confirm-in {
+  from { opacity: .3; transform: scale(.75); }
+}
 .grow {
   flex: 1;
   min-width: 0;
@@ -596,6 +613,80 @@ main > .alert {
 @keyframes rotate {
   to { transform: rotate(360deg); }
 }
+/* 保留原生勾选、键盘和焦点行为，只改变普通偏好的外观。 */
+input.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--pill);
+  background: var(--quiet);
+  transition: background-color 160ms ease;
+}
+input.switch::before {
+  content: '';
+  display: block;
+  height: 16px;
+  width: 16px;
+  border-radius: var(--pill);
+  background: var(--white);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
+  transform-origin: left;
+  transition: transform 200ms var(--ease-detent);
+}
+input.switch:checked { background: var(--primary); }
+input.switch:checked::before { transform: translateX(14px); }
+input.switch:disabled { opacity: .64; }
+@media (prefers-reduced-motion: no-preference) {
+  .shell:not(.reduce-motion) .switch:enabled:active::before { transform: scaleX(1.18); }
+  .shell:not(.reduce-motion) .switch:enabled:checked:active::before { transform: translateX(11px) scaleX(1.18); }
+}
+@media (forced-colors: active) {
+  input.switch { appearance: auto; }
+  input.switch::before { display: none; }
+}
+
+/* 对话框按同一节奏进出。关闭立即交还焦点，旧 WebView 原生收起。 */
+dialog {
+  --arrival: translateY(4px) scale(.97);
+  --departure: translateY(3px) scale(.985);
+}
+dialog.request-drawer {
+  --arrival: translateX(32px);
+  --departure: translateX(18px);
+}
+dialog[open] { animation: dialog-in 200ms var(--ease-apple); }
+dialog::backdrop {
+  background: var(--scrim);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: dim 160ms ease;
+}
+@keyframes dialog-in {
+  from { opacity: 0; transform: var(--arrival); }
+}
+@keyframes dim { from { opacity: 0; } }
+@supports (transition-behavior: allow-discrete) and (overlay: auto) {
+  dialog:not([open]), dialog:not([open])::backdrop {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease, transform 120ms ease,
+      display 120ms allow-discrete, overlay 120ms allow-discrete;
+  }
+  dialog:not([open]) { transform: var(--departure); }
+}
+.shell.reduce-motion *, .shell.reduce-motion *::before,
+.shell.reduce-motion *::after, .shell.reduce-motion *::backdrop {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+.shell.reduce-motion button:enabled:active,
+.shell.reduce-motion .segments input:active + span { transform: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, *::backdrop {
     animation: none !important;

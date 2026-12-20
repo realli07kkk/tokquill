@@ -12,6 +12,7 @@ Windows 与 macOS 本地 Agent 用量统计。按 UTC 日聚合，保留最近 3
 
 - 在总览的五种趋势图上按住并横向拖动，松手后固定读数。用左右键微调，按 Esc 解锁。
 - 在历史热力图上移动指针，可在图下方查看每日用量。用 Tab 进入网格，上下键切换日期，左右键切换周，按回车打开当天的明细或汇总。
+- 在设置中打开 **减少动态效果**，或沿用系统的减少动态效果选项。明细页的 **列显示** 可逐列开关。
 
 ZCode 选择含 `db.sqlite` 的目录，DeepSeek Harness 支持默认的 Zstandard 压缩会话。Antigravity 默认选择桌面版会话库，IDE 和 CLI 的 `conversations` 目录可另行授权，旧版 `.pb` 文件暂不计入。各来源的命令行 ID、统计口径和限制见[内置兼容矩阵](docs/compatibility.md)。维护适配器时查阅[数据接入契约和上游提交](docs/agent-contracts.md)。
 

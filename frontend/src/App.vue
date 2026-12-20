@@ -108,6 +108,13 @@ const page = ref(0),
   chartStyle = ref<ChartStyle>(normalizeChartStyle(localStorage.getItem('chartStyle'))),
   collapsed = ref(localStorage.getItem('sidebar') === 'collapsed')
 const system = matchMedia('(prefers-color-scheme: dark)')
+const systemMotion = matchMedia('(prefers-reduced-motion: reduce)')
+const systemReduced = ref(systemMotion.matches)
+const reduceMotion = ref(localStorage.getItem('reduceMotion') === '1')
+function motionChanged() {
+  systemReduced.value = systemMotion.matches
+}
+watch(reduceMotion, (reduced) => localStorage.setItem('reduceMotion', reduced ? '1' : '0'))
 const prefersDark = ref(system.matches)
 function themeChanged() {
   prefersDark.value = system.matches
@@ -1296,6 +1303,7 @@ onMounted(async () => {
   window.addEventListener('keydown', shortcut)
   window.addEventListener('resize', updateNavSlide)
   system.addEventListener('change', themeChanged)
+  systemMotion.addEventListener('change', motionChanged)
   document.addEventListener('visibilitychange', onVisibility)
   await nextTick()
   updateNavSlide()
@@ -1321,13 +1329,14 @@ onUnmounted(() => {
   window.removeEventListener('keydown', shortcut)
   window.removeEventListener('resize', updateNavSlide)
   system.removeEventListener('change', themeChanged)
+  systemMotion.removeEventListener('change', motionChanged)
   document.removeEventListener('visibilitychange', onVisibility)
   navObserver?.disconnect()
 })
 </script>
 
 <template>
-  <div class="shell" :class="{ dark, mac, collapsed }">
+  <div class="shell" :class="{ dark, mac, collapsed, 'reduce-motion': reduceMotion }">
     <aside>
       <div v-if="mac" class="window-grip" aria-hidden="true"></div>
       <nav ref="navEl" aria-label="主导航">
@@ -1599,6 +1608,9 @@ onUnmounted(() => {
             :status="status"
             :settings="page === 4"
             :mode="mode"
+            :reduce-motion="reduceMotion"
+            :system-reduced="systemReduced"
+            @motion="reduceMotion = $event"
             :chart-style="chartStyle"
             :busy="scanning"
             @theme="mode = $event"

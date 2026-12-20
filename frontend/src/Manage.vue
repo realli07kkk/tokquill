@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, onActivated, onDeactivated, onUnmounted, computed, watch, nextTick } from 'vue'
 import {
-  Activity, Blocks, ChevronDown, Ellipsis, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle,
+  Activity, Blocks, Check, ChevronDown, Ellipsis, FolderOpen, HardDrive, PackageOpen, Plus, Puzzle,
   RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, X,
 } from '@lucide/vue'
 import Segments from './Segments.vue'
@@ -39,10 +39,13 @@ const props = defineProps<{
   settings: boolean
   busy: boolean
   mode: string
+  reduceMotion: boolean
+  systemReduced: boolean
   chartStyle: ChartStyle
 }>()
 const emit = defineEmits<{
   theme: [v: string]
+  motion: [v: boolean]
   'chart-style': [v: ChartStyle]
   changed: [id?: string, reloadProjects?: boolean]
   scan: [id: string, replay: boolean]
@@ -168,6 +171,13 @@ const validInterval = computed(
 const canSave = computed(
   () => !saving.value && validInterval.value && seconds.value !== Number(props.status.scan_interval_seconds),
 )
+const intervalSaved = ref(false)
+let savedTimer = 0
+function clearSaved() {
+  clearTimeout(savedTimer)
+  intervalSaved.value = false
+}
+watch(seconds, clearSaved)
 const sections = computed(() =>
   ['builtin', 'custom'].map((kind) => ({
     kind,
@@ -343,12 +353,14 @@ onActivated(() => {
   }
 })
 onDeactivated(() => {
+  clearSaved()
   stopClock()
   closeMenu()
   detachMenuListeners()
   if (dialog.value?.open) dialog.value.close()
 })
 onUnmounted(() => {
+  clearSaved()
   stopClock()
   closeMenu()
   detachMenuListeners()
@@ -428,12 +440,17 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
       trust: '已信任插件，请单独授权目录',
       revoke: '已撤销插件信任',
       disable: '已停用来源，历史用量仍保留',
-      interval: '已保存扫描间隔',
     }
-    emit('flash', messages[op] ?? '已保存授权目录')
     if (op === 'interval') {
       const st = await props.api.call<Status>('status')
       digest.value = st.digest
+      if (Number(st.scan_interval_seconds) === seconds.value) {
+        clearSaved()
+        intervalSaved.value = true
+        savedTimer = window.setTimeout(clearSaved, 1800)
+      }
+    } else {
+      emit('flash', messages[op] ?? '已保存授权目录')
     }
     await load()
     emit('changed', op === 'enable' ? id : undefined, op !== 'interval')
@@ -626,6 +643,19 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
           @update:model-value="emit('theme', $event)"
         />
       </div>
+      <label class="setting motion-setting">
+        <span class="grow">减少动态效果</span>
+        <span v-if="systemReduced" class="muted small">系统已开启</span>
+        <input
+          class="switch"
+          type="checkbox"
+          role="switch"
+          aria-label="减少动态效果"
+          :checked="reduceMotion || systemReduced"
+          :disabled="systemReduced"
+          @change="emit('motion', !reduceMotion)"
+        />
+      </label>
       <div class="setting chart-style-setting">
         <div class="chart-style-top">
           <div class="grow">
@@ -690,7 +720,17 @@ async function apply(op: string, id = selected.value?.agent_id ?? '') {
           @keydown.esc="seconds = Number(status.scan_interval_seconds)"
         />
         秒
-        <button :disabled="!canSave" @click="apply('interval', '')">保存</button>
+        <button
+          class="save-interval"
+          :class="{ confirmed: intervalSaved }"
+          aria-label="保存"
+          :disabled="!canSave"
+          @click="apply('interval', '')"
+        >
+          <Check v-if="intervalSaved" aria-hidden="true" />
+          {{ intervalSaved ? '已保存' : '保存' }}
+        </button>
+        <span class="status-only" role="status">{{ intervalSaved ? '已保存扫描间隔' : '' }}</span>
       </div>
     </section>
     <section class="card">
@@ -1182,10 +1222,11 @@ p:not(:first-child) {
 .plugins p + p {
   margin-top: 12px;
 }
-.setting input {
+.setting input[type="number"] {
   width: 84px;
   text-align: right;
 }
+.save-interval { min-width: calc(3em + 46px); }
 code {
   font: var(--caption)/1.6 ui-monospace, 'Cascadia Mono', Consolas, monospace;
   overflow-wrap: anywhere;
@@ -1208,19 +1249,6 @@ dialog {
 dialog[open] {
   display: flex;
   flex-direction: column;
-  animation: present 200ms var(--ease-apple);
-}
-dialog::backdrop {
-  background: var(--scrim);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  animation: dim 200ms ease;
-}
-@keyframes present {
-  from { opacity: 0; transform: scale(0.96); }
-}
-@keyframes dim {
-  from { opacity: 0; }
 }
 .dialog-title {
   padding: 14px 16px 0 22px;

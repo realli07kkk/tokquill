@@ -13,6 +13,7 @@
   --heading: 1.0625rem;
   --title: 1.3125rem;
   --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-detent: cubic-bezier(.22, .94, .35, 1.1);
 }
 
 .shell {

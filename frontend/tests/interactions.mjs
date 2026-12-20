@@ -165,4 +165,64 @@ export async function checkInteractions({ page, open, button, shortcut }) {
     }
   }
   await previews.first().check()
+  const reduce = page.getByRole('switch', { name: '减少动态效果' })
+  await reduce.check()
+  await page.reload()
+  await page.locator('.shell.reduce-motion').waitFor()
+  await button('设置').click()
+  assert(await reduce.isChecked())
+  await reduce.uncheck()
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.getByText('系统已开启').waitFor()
+  assert(await reduce.isChecked() && await reduce.isDisabled())
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.getByText('系统已开启').waitFor({ state: 'hidden' })
+  const save = button('保存')
+  const boxBefore = await save.boundingBox()
+  await page.getByLabel('自动扫描间隔').fill('17')
+  await save.click()
+  await save.filter({ hasText: '已保存' }).waitFor()
+  assert.equal((await save.boundingBox()).width, boxBefore.width)
+  assert.equal(await page.locator('.activity span').count(), 0)
+
+  // 测试替身只记录类型和次数，不访问系统剪贴板。
+  await page.addInitScript(() => {
+    window.copies = []
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async text => {
+        if (window.failCopy) throw Error('blocked')
+        window.copies.push(/^\d+$/.test(text) ? 'total' : text.startsWith('/') ? 'path' : 'report')
+      } },
+    })
+    document.execCommand = () => false
+  })
+  await open()
+  const copyTotal = button('复制总 Token 精确值')
+  await copyTotal.click()
+  await page.locator('.copy-figure.confirmed').waitFor()
+  await button('明细').click()
+  const row = page.locator('.tablewrap tbody tr[data-index]').first()
+  await row.locator('.copy-path').click()
+  await row.locator('.copy-path.copied').waitFor()
+  assert.equal(await page.locator('.copy-path.copied').count(), 1)
+  await row.click()
+  const drawer = page.locator('dialog.request-drawer')
+  const report = drawer.getByRole('button', { name: '复制统计' })
+  const path = drawer.getByRole('button', { name: '复制完整路径' })
+  const width = (await report.boundingBox()).width
+  await report.click()
+  assert.equal((await report.boundingBox()).width, width)
+  await path.click()
+  assert.deepEqual(await page.evaluate(() => window.copies), ['total', 'path', 'report', 'path'])
+  await page.evaluate(() => { window.failCopy = true })
+  await report.click()
+  await drawer.getByText('复制失败，请手动选择文本').waitFor()
+  assert.equal(await drawer.locator('.confirmed').count(), 0)
+  await page.keyboard.press('Escape')
+  await drawer.waitFor({ state: 'hidden' })
+  await shortcut('k')
+  const search = page.locator('.palette-search')
+  await search.waitFor()
+  assert.equal(await search.evaluate(el => getComputedStyle(el, '::after').animationIterationCount), '1')
+  await page.keyboard.press('Escape')
 }

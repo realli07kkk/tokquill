@@ -11,7 +11,7 @@ import {
   useId,
   watch,
 } from 'vue'
-import { ChevronDown, Columns3, Copy, X } from '@lucide/vue'
+import { Check, ChevronDown, Columns3, Copy, X } from '@lucide/vue'
 import {
   displayWidth,
   number,
@@ -22,8 +22,8 @@ import {
   type Agent,
   type Page,
 } from './data'
+import { useCopyFeedback } from './copyFeedback'
 import {
-  copyText,
   defaultHiddenColumns,
   detailColumns,
   detailFields,
@@ -52,13 +52,9 @@ const active = ref(true)
 const drawer = ref<HTMLDialogElement>()
 const drawerTitleId = useId()
 const selected = shallowRef<Row | null>(null)
-const drawerFeedback = ref('')
-const drawerFeedbackError = ref(false)
-const cellFeedback = ref('')
-const cellFeedbackError = ref(false)
+const { copy, feedback, resetCopy } = useCopyFeedback()
+const copied = computed(() => feedback.value?.ok ? feedback.value.key : undefined)
 let returnFocus: HTMLElement | null = null
-let drawerFeedbackTimer = 0
-let cellFeedbackTimer = 0
 
 const hiddenColumns = ref<string[]>(loadHiddenColumns())
 watch(hiddenColumns, (value) => saveHiddenColumns(value), { deep: true })
@@ -87,6 +83,7 @@ let lastRows: Page['rows'] = props.rows
 watch(
   () => props.rows,
   (next) => {
+    resetCopy()
     const prev = lastRows
     lastRows = next
     const nextSignatures = new Set(next.map(rowSignature))
@@ -258,17 +255,12 @@ onActivated(() => {
 })
 onDeactivated(() => {
   columnsOpen.value = false
-  cellFeedback.value = ''
-  cellFeedbackError.value = false
-  clearTimeout(cellFeedbackTimer)
   closeDrawerSilently()
   active.value = false
 })
 onUnmounted(() => {
   resize.disconnect()
   closeDrawerSilently()
-  clearTimeout(drawerFeedbackTimer)
-  clearTimeout(cellFeedbackTimer)
   detachColumnsListeners()
 })
 function scroll() {
@@ -280,28 +272,9 @@ function scroll() {
   syncWindow()
 }
 
-function setCellFeedback(message: string, error = false) {
-  cellFeedback.value = message
-  cellFeedbackError.value = error
-  clearTimeout(cellFeedbackTimer)
-  cellFeedbackTimer = window.setTimeout(() => {
-    cellFeedback.value = ''
-    cellFeedbackError.value = false
-  }, 3200)
-}
-
-function setDrawerFeedback(message: string, error = false) {
-  drawerFeedback.value = message
-  drawerFeedbackError.value = error
-  clearTimeout(drawerFeedbackTimer)
-  drawerFeedbackTimer = window.setTimeout(() => (drawerFeedback.value = ''), 3200)
-}
-
 function finishDrawerClose(suppressFocus = false, target = returnFocus) {
   selected.value = null
-  drawerFeedback.value = ''
-  drawerFeedbackError.value = false
-  clearTimeout(drawerFeedbackTimer)
+  resetCopy()
   if (returnFocus === target) returnFocus = null
   if (suppressFocus || !target) return
   if (target.isConnected) target.focus({ preventScroll: true })
@@ -327,8 +300,7 @@ function openRow(row: Row, trigger?: HTMLElement | null) {
   if (!current) return
   selected.value = current
   returnFocus = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
-  drawerFeedback.value = ''
-  drawerFeedbackError.value = false
+  resetCopy()
   columnsOpen.value = false
   void nextTick(() => {
     const el = drawer.value
@@ -401,21 +373,6 @@ const compositionSummary = computed(() =>
   detail.value?.composition?.map((part) => `${part.label} ${number(part.value)} token`).join('，') ?? '',
 )
 
-async function copyProjectPath(path: string | null | undefined) {
-  if (!path) return
-  const ok = await copyText(path)
-  const message = ok ? '已复制完整路径' : '复制失败，请手动选择文本'
-  if (drawer.value?.open) setDrawerFeedback(message, !ok)
-  else setCellFeedback(message, !ok)
-}
-
-async function copyStats() {
-  const data = detail.value
-  if (!data) return
-  const ok = await copyText(data.report)
-  setDrawerFeedback(ok ? '已复制统计' : '复制失败，请手动选择文本', !ok)
-}
-
 function toggleColumn(key: string, checked: boolean) {
   const next = new Set(hiddenColumns.value)
   if (checked) next.delete(key)
@@ -484,10 +441,10 @@ function fieldTitle(field: DetailField) {
       <div class="history-toolbar" role="toolbar" aria-label="明细工具栏">
         <span
           class="copyfeedback cellfeedback"
-          :class="{ error: cellFeedbackError }"
+          :class="{ error: feedback && !feedback.ok, 'status-only': feedback?.ok }"
           role="status"
           aria-live="polite"
-        >{{ cellFeedback }}</span>
+        >{{ typeof feedback?.key === 'number' ? feedback.message : '' }}</span>
         <div ref="columnsControl" class="columns-control" @keydown="columnsKeydown">
           <button
             ref="columnsTrigger"
@@ -508,13 +465,15 @@ function fieldTitle(field: DetailField) {
             aria-label="选择显示列"
           >
             <label v-for="col in optionalColumns" :key="col.key" class="column-option">
+              <span>{{ col.label }}</span>
               <input
+                class="switch"
                 type="checkbox"
+                role="switch"
                 :checked="!hiddenColumns.includes(col.key)"
                 :data-column="col.key"
                 @change="onColumnChange(col.key, $event)"
               />
-              <span>{{ col.label }}</span>
             </label>
             <button type="button" class="link reset-columns" @click="resetColumns">恢复默认</button>
           </div>
@@ -579,17 +538,29 @@ function fieldTitle(field: DetailField) {
               该记录没有可显示的字段。
             </p>
             <div class="drawer-actions">
-              <button type="button" @click="copyStats"><Copy />复制统计</button>
-              <button v-if="detail.projectPath" type="button" @click="copyProjectPath(detail.projectPath)">
-                <Copy />复制完整路径
+              <button
+                type="button"
+                aria-label="复制统计"
+                :class="{ confirmed: copied === 'report' }"
+                @click="copy('report', detail.report)"
+              >
+                <Check v-if="copied === 'report'" /><Copy v-else />
+                {{ copied === 'report' ? '已复制' : '复制统计' }}
+              </button>
+              <button
+                v-if="detail.projectPath"
+                type="button"
+                aria-label="复制完整路径"
+                :class="{ confirmed: copied === 'path' }"
+                @click="copy('path', detail.projectPath)"
+              >
+                <Check v-if="copied === 'path'" /><Copy v-else />
+                {{ copied === 'path' ? '已复制' : '复制完整路径' }}
               </button>
             </div>
-            <p
-              class="copyfeedback"
-              :class="{ error: drawerFeedbackError }"
-              role="status"
-              aria-live="polite"
-            >{{ drawerFeedback }}</p>
+            <p class="copyfeedback" role="status" :class="{ error: feedback && !feedback.ok }">
+              <span :class="{ 'status-only': feedback?.ok }">{{ feedback?.message }}</span>
+            </p>
           </div>
         </div>
       </dialog>
@@ -613,7 +584,7 @@ function fieldTitle(field: DetailField) {
         <tr
           v-for="(row, i) in visibleRows"
           :key="start + i"
-          v-memo="[row, columnSignature]"
+          v-memo="[row, columnSignature, copied === start + i]"
           :aria-rowindex="start + i + 2"
           :data-index="start + i"
           tabindex="0"
@@ -635,13 +606,14 @@ function fieldTitle(field: DetailField) {
                 <span
                   v-if="row.projectPath"
                   class="copy-path"
+                  :class="{ copied: copied === start + i }"
                   role="button"
                   tabindex="0"
                   aria-label="复制完整路径"
                   title="复制完整路径"
-                  @click.stop="copyProjectPath(row.projectPath)"
-                  @keydown.enter.stop.prevent="copyProjectPath(row.projectPath)"
-                  @keydown.space.stop.prevent="copyProjectPath(row.projectPath)"
+                  @click.stop="copy(start + i, row.projectPath)"
+                  @keydown.enter.stop.prevent="copy(start + i, row.projectPath)"
+                  @keydown.space.stop.prevent="copy(start + i, row.projectPath)"
                 ></span>
               </span>
             </td>
@@ -732,6 +704,7 @@ function fieldTitle(field: DetailField) {
 }
 .column-option {
   display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
   padding: 4px 6px;
@@ -743,14 +716,6 @@ function fieldTitle(field: DetailField) {
 }
 .column-option:hover {
   background: var(--hover);
-}
-.column-option input {
-  width: 15px;
-  height: 15px;
-  padding: 0;
-  margin: 0;
-  border-radius: 4px;
-  accent-color: var(--accent);
 }
 .reset-columns {
   height: 28px;
@@ -876,6 +841,18 @@ tr:hover .copy-path, tr:focus-within .copy-path, .copy-path:focus-visible {
 .copy-path:hover, .copy-path:focus-visible {
   background: var(--hover);
 }
+.copy-path.copied { opacity: 1; }
+.copy-path.copied::before {
+  top: 3px;
+  left: 3px;
+  width: 10px;
+  height: 6px;
+  border: solid var(--success);
+  border-width: 0 0 2px 2px;
+  border-radius: 0;
+  transform: rotate(-45deg);
+}
+.copy-path.copied::after { display: none; }
 .copy-path:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
@@ -928,24 +905,6 @@ tr:active td {
 .request-drawer[open] {
   display: flex;
   flex-direction: column;
-  animation: drawer-in 220ms var(--ease-apple);
-}
-.request-drawer::backdrop {
-  background: var(--scrim);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
-  animation: dim 160ms ease;
-}
-@keyframes drawer-in {
-  from {
-    opacity: 0.6;
-    transform: translateX(100%);
-  }
-}
-@keyframes dim {
-  from {
-    opacity: 0;
-  }
 }
 .drawer-shell {
   display: flex;
@@ -1060,9 +1019,11 @@ tr:active td {
   gap: 8px;
 }
 .drawer-actions button {
+  min-width: calc(4em + 44px);
   height: var(--control);
   font-size: var(--caption);
 }
+.drawer-actions button + button { min-width: calc(6em + 44px); }
 .drawer-actions svg {
   width: 14px;
   height: 14px;

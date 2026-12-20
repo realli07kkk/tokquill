@@ -28,7 +28,9 @@ Go 1.27 的 CLI 在创建 Wails 窗口前分流。Vue 3 桌面和 CLI 复用 ser
 
 [热力图](../frontend/src/HistoryHeatmap.vue)共用一个定位框和图下读数区。预览日期与选中日期分离，悬停不改每日表的选择。键盘只保留一个 Tab 入口。读数沿用事件数、已知小计和 UTC 归档边界。
 
-[扫描状态](../frontend/src/App.vue)只展示宿主已确认的新增量，扫描结束后丢弃迟到的进度。覆盖告警和停止按钮可同时操作。[首次引导](../frontend/src/SetupSteps.vue)跟随实际授权和扫描结果，离开 Agent 页即结束引导，不记入工作区。
+[扫描状态](../frontend/src/App.vue)只展示宿主已确认的新增量，扫描结束后丢弃迟到的进度。覆盖告警和停止按钮可同时操作。[首次引导](../frontend/src/SetupSteps.vue)跟随实际授权和扫描结果，离开 Agent 页即结束引导，不记入工作区。复制反馈由[同一个逻辑](../frontend/src/copyFeedback.ts)管理，只记录控件和结果，切换上下文后忽略过期结果。
+
+[界面样式](../frontend/src/style.css)使用本地 CSS 过渡，无持续渲染循环。系统要求减少动态效果时优先遵从，应用内另可手动开启，偏好仅存于本机前端。目录共享和授权操作保持显式确认。
 
 ## 数据与授权
 

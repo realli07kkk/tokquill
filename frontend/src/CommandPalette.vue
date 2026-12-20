@@ -290,24 +290,6 @@ dialog.command-palette {
 dialog.command-palette[open] {
   display: flex;
   flex-direction: column;
-  animation: palette-in 180ms var(--ease-apple);
-}
-dialog.command-palette::backdrop {
-  background: var(--scrim);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  animation: palette-dim 180ms ease;
-}
-@keyframes palette-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-  }
-}
-@keyframes palette-dim {
-  from {
-    opacity: 0;
-  }
 }
 .palette {
   display: flex;
@@ -316,6 +298,7 @@ dialog.command-palette::backdrop {
   max-height: min(72vh, 560px);
 }
 .palette-search {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -342,7 +325,25 @@ dialog.command-palette::backdrop {
   outline: none;
 }
 .palette-search:focus-within {
-  box-shadow: inset 0 -2px 0 var(--focus);
+  box-shadow: inset 0 -1px 0 var(--focus);
+  background: linear-gradient(0deg, var(--selection), transparent 65%);
+}
+.palette-search:focus-within > svg { color: var(--accent); }
+.palette-search:focus-within::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--focus), var(--input-light), var(--focus), transparent);
+  transform-origin: left;
+  animation: focus-light 280ms var(--ease-apple);
+  pointer-events: none;
+}
+@keyframes focus-light {
+  from { opacity: 0; transform: scaleX(.1); }
+}
+@media (forced-colors: active) {
+  .palette-search input:focus-visible { outline: 2px solid Highlight; }
 }
 .palette-close {
   width: 28px;
