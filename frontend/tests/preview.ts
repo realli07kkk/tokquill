@@ -300,6 +300,7 @@ const api = {
           await new Promise<void>((resolve) => { stop = resolve })
           throw { code: 'CANCELLED' }
         }
+        if (options.has('new-events')) return { results: [{ inserted: '2' }, { inserted: '17' }] }
         return { results: [] }
       case 'progress':
         return '8'

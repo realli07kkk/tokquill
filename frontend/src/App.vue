@@ -15,6 +15,7 @@ import {
   ChevronRight,
   ChevronLeft,
   Square,
+  Check,
   X,
   AlertTriangle,
   HardDrive,
@@ -64,6 +65,7 @@ import Manage from './Manage.vue'
 import HistoryTable from './HistoryTable.vue'
 import SelectFilter from './SelectFilter.vue'
 import CommandPalette from './CommandPalette.vue'
+import SetupSteps, { type SetupPhase } from './SetupSteps.vue'
 import appIcon from '../../build/icon.svg'
 import './style.css'
 
@@ -125,6 +127,16 @@ const status = shallowRef<Status>(),
   recent = shallowRef<Page>()
 const queries = new Queries(props.api)
 const committed = ref('0')
+const setup = ref<SetupPhase>()
+let firstAgent = ''
+type ScanResult = 'complete' | 'cancelled' | 'partial'
+const scanResult = ref<ScanResult>()
+let resultTimer = 0
+function reportScan(result?: ScanResult) {
+  clearTimeout(resultTimer)
+  scanResult.value = result
+  if (result) resultTimer = window.setTimeout(() => (scanResult.value = undefined), 3200)
+}
 const loading = ref(true),
   refreshing = ref(false),
   scanning = ref(false),
@@ -232,7 +244,13 @@ const firstRun = computed(
     !filters.value.project &&
     !filters.value.model,
 )
-const partialScan = computed(() => !firstRun.value && status.value?.coverage === 'partial')
+const partialScan = computed(() => status.value?.coverage === 'partial' || scanResult.value === 'partial')
+const scanMessage = computed(() => {
+  if (showScan.value) return '扫描中，已新增 ' + number(committed.value) + ' 条'
+  if (scanResult.value === 'cancelled') return '已停止扫描'
+  if (scanResult.value === 'complete') return '新增 ' + number(committed.value) + ' 条事件'
+  return ''
+})
 const scanIssueTitle = '部分来源尚未完成扫描，点击查看来源状态'
 const queryError = ref('')
 const errorText = (err: unknown) => {
@@ -385,6 +403,7 @@ function navigateToSnapshot(current: NavSnapshot, next: NavSnapshot) {
 
 function goPage(index: number) {
   if (!Number.isInteger(index) || index < 0 || index >= pages.length) return
+  if (index === 1 && firstRun.value) setup.value = 'authorize'
   const current = captureSnapshot()
   const clearing = hasDrill(current.drill)
   if (index === current.page && !clearing) return
@@ -1044,15 +1063,29 @@ async function scan(id = '', replay = false, auto = false) {
     return
   }
   scanning.value = true
+  const firstScan = !!setup.value && !!firstAgent && (!id || firstAgent === id) && setup.value !== 'ready'
+  if (firstScan) setup.value = 'scanning'
   // 后台空扫通常很快，避免每隔几秒替换工具栏按钮和移走告警。
-  showScan.value = !auto
-  const delay = auto ? window.setTimeout(() => (showScan.value = true), 180) : undefined
-  committed.value = '0'
+  let finished = false
+  let polling = false
+  function reveal() {
+    reportScan()
+    committed.value = '0'
+    showScan.value = true
+  }
+  if (!auto) reveal()
+  const delay = auto ? window.setTimeout(reveal, 180) : undefined
   const poll = window.setInterval(async () => {
+    if (polling) return
+    polling = true
     try {
-      committed.value = await props.api.call<string>('progress')
+      // 迟到的响应不能覆盖本轮结果或下一轮扫描的计数。
+      const count = await props.api.call<string>('progress')
+      if (!finished) committed.value = count
     } catch {
       clearInterval(poll)
+    } finally {
+      polling = false
     }
   }, 750)
   if (!auto) warning.value = ''
@@ -1068,16 +1101,22 @@ async function scan(id = '', replay = false, auto = false) {
     externalChange = !!r.external_change
     bindings = r.results.some(x => BigInt(x.bindings ?? 0) > 0n)
     inserted = r.results.reduce((n, x) => n + BigInt(x.inserted), 0n)
-    if (!auto) flash('扫描完成，新增 ' + inserted + ' 条事件')
+    if (firstScan && setup.value === 'scanning') setup.value = 'ready'
+    if (!auto || inserted > 0n) {
+      committed.value = String(inserted)
+      reportScan('complete')
+    }
   } catch (e) {
     scanFailed = true
     const code = (e as { code?: string })?.code
-    if (code === 'CANCELLED') flash('已停止扫描，已提交的记录将保留')
+    if (firstScan && setup.value === 'scanning') setup.value = code === 'CANCELLED' ? 'stopped' : 'incomplete'
+    if (code === 'CANCELLED') reportScan('cancelled')
     else if (code === 'PARTIAL_SCAN') {
       // 刷新后由来源行解释缺口，避免自动扫描反复弹出相同错误。
-      if (!auto) flash('扫描未全部完成，请查看来源状态')
+      if (!auto) reportScan('partial')
     } else warning.value = errorText(e)
   } finally {
+    finished = true
     clearInterval(poll)
     clearTimeout(delay)
     showScan.value = false
@@ -1136,12 +1175,17 @@ function onVisibility() {
 }
 async function changed(id?: string, reloadProjects = true) {
   if (id) {
+    if (setup.value === 'authorize') firstAgent = id
     await scan(id)
     schedule()
     return
   }
   if (reloadProjects) await Promise.all([refresh(true), loadProjects()])
   else await refresh(true)
+  if (setup.value && firstAgent && !active.value.some(a => a.agent_id === firstAgent)) {
+    setup.value = undefined
+    firstAgent = ''
+  }
   schedule()
 }
 // 在 Wails 处理系统右键菜单之前选中单元格，保留用户已有的局部选区。
@@ -1195,6 +1239,7 @@ function shortcut(event: KeyboardEvent) {
   }
   if (event.key === 'Escape') {
     if (warning.value) warning.value = ''
+    else if (scanResult.value) reportScan()
     else if (notice.value) notice.value = ''
     return
   }
@@ -1220,6 +1265,10 @@ watch(group, () => {
   void refresh()
 })
 watch(page, async () => {
+  if (page.value !== 1) {
+    setup.value = undefined
+    firstAgent = ''
+  }
   await nextTick()
   updateNavSlide()
 })
@@ -1268,6 +1317,7 @@ onUnmounted(() => {
   queries.invalidate()
   clearTimeout(timer)
   clearTimeout(msgTimer)
+  clearTimeout(resultTimer)
   window.removeEventListener('keydown', shortcut)
   window.removeEventListener('resize', updateNavSlide)
   system.removeEventListener('change', themeChanged)
@@ -1314,12 +1364,7 @@ onUnmounted(() => {
         </button>
       </div>
       <div class="activity" role="status" aria-atomic="true">
-        <span v-if="showScan || notice">
-          <template v-if="showScan">
-            <RefreshCw class="spin" />扫描中，已新增 {{ number(committed) }} 条
-          </template>
-          <template v-else>{{ notice }}</template>
-        </span>
+        <span v-if="notice">{{ notice }}</span>
       </div>
       <div class="sidebar-footer">
         <div class="local" :title="status && 'TokQuill v' + status.version + '\n' + scanStatus">
@@ -1408,40 +1453,49 @@ onUnmounted(() => {
             @update:model-value="setFilter('model', $event)"
           />
         </template>
-        <button
-          v-if="partialScan"
-          type="button"
-          class="scan-issue"
-          :title="scanIssueTitle"
-          :aria-label="scanIssueTitle"
-          @click="goPage(1)"
-        >
-          <AlertTriangle aria-hidden="true" /><span>扫描未完成</span>
-        </button>
         <div
-          v-if="!firstRun && status"
-          class="scan-status"
-          :class="{ updated: !!updatedAt, today: updatedToday, busy: showScan }"
-          :title="scanStatus"
+          v-if="status && (!firstRun || showScan)"
+          class="scan-capsule"
+          :class="{ busy: showScan, partial: partialScan, done: !partialScan && scanResult === 'complete' }"
         >
-          <span class="dot" aria-hidden="true"></span>
-          <time v-if="updatedAt" :datetime="updatedIso">
-            <span class="updated-prefix">已更新 </span>{{ updatedAt }}
-          </time>
-          <span v-else>尚未更新</span>
+          <button
+            v-if="partialScan"
+            type="button"
+            class="scan-issue"
+            :title="scanIssueTitle"
+            :aria-label="scanIssueTitle"
+            @click="goPage(1)"
+          >
+            <AlertTriangle aria-hidden="true" /><span>扫描未完成</span>
+          </button>
+          <div
+            class="scan-status"
+            :class="{ updated: !!updatedAt, today: updatedToday }"
+            :title="scanMessage ? (scanResult === 'cancelled' ? '已停止扫描，已提交的记录将保留' : scanMessage) : scanStatus"
+          >
+            <RefreshCw v-if="showScan" class="spin" aria-hidden="true" />
+            <Check v-else-if="scanResult === 'complete' && !partialScan" aria-hidden="true" />
+            <i v-else-if="!partialScan" class="dot" aria-hidden="true"></i>
+            <span role="status" aria-atomic="true" class="scan-message">{{ scanMessage }}</span>
+            <template v-if="!scanMessage">
+              <time v-if="updatedAt" :datetime="updatedIso">
+                <span class="updated-prefix">已更新 </span>{{ updatedAt }}
+              </time>
+              <span v-else>尚未更新</span>
+            </template>
+          </div>
+          <button
+            v-if="enabled || showScan"
+            type="button"
+            class="icon scan-refresh"
+            :aria-label="showScan ? '停止扫描' : '重新扫描'"
+            :title="showScan ? '停止扫描，已提交的记录将保留' : '重新扫描  ' + mod + 'R\n' + scanStatus"
+            @click="showScan ? cancelScan() : scan()"
+          >
+            <Square v-if="showScan" aria-hidden="true" />
+            <RefreshCw v-else aria-hidden="true" />
+          </button>
         </div>
-        <button
-          v-if="!firstRun && enabled"
-          type="button"
-          class="icon scan-refresh"
-          :class="{ active: showScan }"
-          :aria-label="showScan ? '停止扫描' : '重新扫描'"
-          :title="showScan ? '停止扫描' : '重新扫描  ' + mod + 'R\n' + scanStatus"
-          @click="showScan ? cancelScan() : scan()"
-        >
-          <Square v-if="showScan" aria-hidden="true" />
-          <RefreshCw v-else :class="{ spin: scanning }" aria-hidden="true" />
-        </button>
       </header>
       <div v-if="invalidRange" role="alert" class="alert">
         <AlertTriangle />请选择有效的日期范围，开始日不能晚于结束日。
@@ -1479,6 +1533,7 @@ onUnmounted(() => {
             <li><CloudOff /><strong>零联网</strong>内置采集和统计离线运行，无需登录。</li>
             <li><FileLock /><strong>原文件只读</strong>只读取授权目录，不修改会话日志。</li>
           </ul>
+          <SetupSteps phase="choose" />
           <button class="primary" @click="goPage(1)">配置第一个来源 <ChevronRight /></button>
         </div>
         <div v-else-if="page === 0 && loading" class="blank" role="status">正在读取用量…</div>
@@ -1487,6 +1542,7 @@ onUnmounted(() => {
           {{ recent.retained_from }} 之前仅保留汇总
           <button class="link" @click="goPage(0)">返回总览</button>
         </div>
+        <SetupSteps v-if="page === 1 && setup" :phase="setup" @overview="goPage(0)" />
         <KeepAlive :max="6">
           <Overview
             v-if="page === 0 && !firstRun && !loading && summary && daily"
