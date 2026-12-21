@@ -648,8 +648,9 @@ onUnmounted(() => {
   width: 100%;
 }
 .week {
-  display: grid;
-  grid-template-rows: repeat(7, 1fr);
+  /* 按日期格的实际高度排布，避免 WebKit 在缩放到高度上限时沿用旧行高。 */
+  display: flex;
+  flex-direction: column;
   gap: var(--heat-gap);
   min-width: 0;
 }
@@ -703,16 +704,16 @@ onUnmounted(() => {
 }
 .heat-cursor {
   position: absolute;
-  top: 0;
-  left: 0;
+  /* 从整张网格计算偏移，避免 WebKit 将游标自身宽高取整后再逐格累加。 */
+  left: calc((100% + var(--heat-gap)) * var(--week) / var(--weeks));
+  top: calc((100% + var(--heat-gap)) * var(--day) / 7);
   width: calc((100% + var(--heat-gap)) / var(--weeks) - var(--heat-gap));
   height: calc((100% + var(--heat-gap)) / 7 - var(--heat-gap));
-  transform: translate3d(calc((100% + var(--heat-gap)) * var(--week)), calc((100% + var(--heat-gap)) * var(--day)), 0);
   border-radius: 4px;
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
   pointer-events: none;
-  transition: transform 90ms var(--ease-apple);
+  transition: left 90ms var(--ease-apple), top 90ms var(--ease-apple);
 }
 button.cell.selected {
   box-shadow: inset 0 0 0 1px var(--surface);

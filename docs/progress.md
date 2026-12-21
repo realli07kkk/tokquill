@@ -315,3 +315,7 @@ Apple Silicon 本机只用临时合成数据。历史对照为原三路并发 SQ
 | 回收后 JS 堆 | 4,900,272 B | 4,792,592 B |
 
 以上测量不含原生窗口启动、系统剪贴板和真实日志。Intel Mac、Windows、触屏与屏幕阅读器仍需实机验证。
+
+### 2026-12-21 · 历史热力图定位框
+
+在 Apple Silicon 的 WKWebView 中用合成页面复现了右侧日期格的定位偏差。[定位框](../frontend/src/HistoryHeatmap.vue)改用整张网格计算位置，周内按格子实际高度排列。在 708 至 2240 像素的 8 种窗宽下，逐格检查 30 天、90 天和 365 天，四边最大偏差从 11.83 降至 0.11 个 CSS 像素。[交互回归](../frontend/tests/interactions.mjs)覆盖悬停、键盘和窗口缩放。[短周期测试](../frontend/tests/desktop.mjs)同时检查 30 个有效日期和实际跨越的周数。

@@ -633,7 +633,10 @@ try {
   })
   assert(heatFill >= 0.98, '宽屏下热力图应铺满卡片宽度: ' + heatFill)
   await page.getByRole('radio', { name: '近 30 天' }).check()
-  await page.waitForFunction(() => document.querySelectorAll('.week').length === 5)
+  await page.waitForFunction(() => document.querySelectorAll('.weeks button.cell:not(.out)').length === 30)
+  // 周一结束的 30 天从周日开始，首尾两周都只有一天。
+  const expectedWeeks = await page.evaluate(() => new Date().getDay() === 1 ? 6 : 5)
+  assert.equal(await page.locator('.weeks .week').count(), expectedWeeks)
   const shortFill = await page.evaluate(() => {
     const scroll = document.querySelector('.heat-scroll')
     const weeks = document.querySelector('.weeks')

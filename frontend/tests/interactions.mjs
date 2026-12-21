@@ -48,6 +48,15 @@ export async function checkInteractions({ page, open, button, shortcut }) {
   }
   const heat = page.locator('.heatmap-card')
   const cells = heat.locator('button.cell:not(.out)')
+  const checkCursor = async cell => {
+    const offsets = await cell.evaluate(async target => {
+      const cursor = target.closest('.weeks').querySelector('.heat-cursor')
+      await Promise.all(cursor.getAnimations().map(a => a.finished))
+      const box = cursor.getBoundingClientRect(), rect = target.getBoundingClientRect()
+      return ['left', 'top', 'right', 'bottom'].map(edge => box[edge] - rect[edge])
+    })
+    assert(offsets.every(d => Math.abs(d) < 0.25), '热力图游标四边偏移：' + offsets.join(', '))
+  }
   await button('历史').click()
   await cells.last().focus()
   assert.equal(await heat.locator('button.cell[tabindex="0"]').count(), 1)
@@ -58,14 +67,12 @@ export async function checkInteractions({ page, open, button, shortcut }) {
   const chosen = cells.nth(-7)
   const date = await chosen.getAttribute('data-date')
   assert.equal(await heat.locator('[aria-current=date]').getAttribute('data-date'), date)
+  await checkCursor(chosen)
   await button('定位 ' + date).waitFor()
   await cells.last().hover()
   assert.match(await heat.locator('.tip').innerText(), /133\.68 万 token/)
   assert.equal(await heat.locator('[aria-current=date]').getAttribute('data-date'), date)
-  const lens = heat.locator('.heat-cursor')
-  await lens.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
-  const box = await lens.boundingBox(), target = await cells.last().boundingBox()
-  assert(Math.abs(box.x - target.x) < 1 && Math.abs(box.y - target.y) < 1, '游标须对齐格子')
+  await checkCursor(cells.last())
   await page.mouse.move(0, 0)
   assert((await heat.locator('.tip').innerText()).includes(date))
   await page.keyboard.press('Home')
@@ -74,6 +81,18 @@ export async function checkInteractions({ page, open, button, shortcut }) {
   assert(await cells.last().evaluate(el => document.activeElement === el))
   await page.keyboard.press('Escape')
   assert.equal(await heat.locator('[aria-current=date]').count(), 0)
+  // 非整数格宽时，右侧列最容易暴露逐格累积的定位误差。
+  const wednesday = heat.locator('button.cell[data-w="46"][data-d="2"]')
+  for (const width of [940, 1813, 2240]) {
+    await page.setViewportSize({ width, height: 815 })
+    await wednesday.hover()
+    await checkCursor(wednesday)
+  }
+  await page.setViewportSize({ width: 1240, height: 815 })
+  await page.getByRole('radio', { name: '近 30 天' }).check()
+  await heat.locator('.heatmap-wrap.wide').waitFor()
+  await cells.last().hover()
+  await checkCursor(cells.last())
   for (const [query, text] of [['zero', '零用量'], ['output-only', '用量未知'], ['partial', '已知小计'], ['zero&partial', '已知小计']]) {
     await open('?' + query)
     await button('历史').click()
